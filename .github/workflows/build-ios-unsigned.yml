@@ -1,0 +1,192 @@
+name: Build Unsigned iOS IPA
+
+on:
+  workflow_dispatch:
+    inputs:
+      api_url:
+        description: 'Optional public HTTPS backend URL to bake in (can also be changed anytime in the System tab)'
+        required: false
+        type: string
+        default: 'http://127.0.0.1:8000'
+
+jobs:
+  build-unsigned-ipa:
+    name: Build Unsigned iOS Device IPA
+    runs-on: macos-15
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: ios-app
+    env:
+      APP_ENV: production
+      EXPO_PUBLIC_API_URL: ${{ inputs.api_url || 'http://127.0.0.1:8000' }}
+      CI: 1
+      LANG: en_US.UTF-8
+      LC_ALL: en_US.UTF-8
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Inspect and select latest Xcode
+        run: |
+          echo "=== Available Xcode installations ==="
+          ls -d /Applications/Xcode*.app || true
+          SELECTED_XCODE="$(ls -d /Applications/Xcode*.app 2>/dev/null | grep -E 'Xcode_26' | sort -V | tail -n 1 || true)"
+          if [ -z "$SELECTED_XCODE" ]; then
+            SELECTED_XCODE="$(ls -d /Applications/Xcode*.app 2>/dev/null | sort -V | tail -n 1)"
+          fi
+          if [ -z "$SELECTED_XCODE" ]; then
+            echo "::error::No Xcode installation found in /Applications"
+            exit 1
+          fi
+          echo "Selecting Xcode: $SELECTED_XCODE"
+          sudo xcode-select -s "$SELECTED_XCODE/Contents/Developer"
+          xcodebuild -version
+          echo "iOS device SDK version: $(xcrun --sdk iphoneos --show-sdk-version)"
+          echo "iOS device SDK path: $(xcrun --sdk iphoneos --show-sdk-path)"
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: ios-app/package-lock.json
+
+      - name: Install JavaScript dependencies
+        run: npm ci
+
+      - name: Run TypeScript check and unit tests
+        run: |
+          npm run typecheck
+          npm test -- --watchAll=false
+
+      - name: Ensure CocoaPods is installed
+        run: |
+          if command -v pod >/dev/null 2>&1; then
+            echo "CocoaPods already installed: $(pod --version)"
+          else
+            echo "Installing CocoaPods..."
+            brew install cocoapods || sudo gem install cocoapods --no-document
+            echo "CocoaPods installed: $(pod --version)"
+          fi
+
+      - name: Generate native iOS project with Expo prebuild
+        run: |
+          npx expo prebuild --platform ios --clean
+          echo "=== ios/Podfile.properties.json ==="
+          cat ios/Podfile.properties.json
+          echo ""
+          echo "=== ios/Podfile ==="
+          cat ios/Podfile
+
+      - name: Install CocoaPods dependencies
+        run: |
+          cd ios
+          pod install --repo-update || pod install
+
+      - name: Detect Xcode workspace and scheme
+        run: |
+          WORKSPACE_REL="$(find ios -maxdepth 1 -name '*.xcworkspace' -print | head -n 1)"
+          if [ -z "$WORKSPACE_REL" ]; then
+            echo "::error::No .xcworkspace found in ios-app/ios"
+            exit 1
+          fi
+          WORKSPACE_PATH="$PWD/$WORKSPACE_REL"
+          echo "=== Workspace listing ==="
+          xcodebuild -list -workspace "$WORKSPACE_PATH"
+
+          if xcodebuild -list -workspace "$WORKSPACE_PATH" | grep -qx '        NEWSEDGEAI'; then
+            SCHEME_NAME="NEWSEDGEAI"
+          else
+            SCHEME_NAME="$(xcodebuild -list -workspace "$WORKSPACE_PATH" | awk '/Schemes:/{flag=1; next} flag && NF {gsub(/^[ \t]+/, ""); print; exit}')"
+          fi
+          if [ -z "$SCHEME_NAME" ]; then
+            echo "::error::Could not determine Xcode application scheme"
+            exit 1
+          fi
+          echo "Resolved WORKSPACE_PATH=$WORKSPACE_PATH"
+          echo "Resolved SCHEME_NAME=$SCHEME_NAME"
+          echo "WORKSPACE_PATH=$WORKSPACE_PATH" >> "$GITHUB_ENV"
+          echo "SCHEME_NAME=$SCHEME_NAME" >> "$GITHUB_ENV"
+
+      - name: Build unsigned Release iOS device app (iphoneos)
+        run: |
+          set -o pipefail
+          echo "Building $SCHEME_NAME (Release, iphoneos, unsigned)..."
+          xcodebuild \
+            -workspace "$WORKSPACE_PATH" \
+            -scheme "$SCHEME_NAME" \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination "generic/platform=iOS" \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            PROVISIONING_PROFILE_SPECIFIER="" \
+            build
+
+      - name: Verify .app and package NEWSEDGE-unsigned.ipa
+        run: |
+          PRODUCTS_DIR="$RUNNER_TEMP/DerivedData/Build/Products/Release-iphoneos"
+          echo "=== Products in $PRODUCTS_DIR ==="
+          ls -la "$PRODUCTS_DIR"
+
+          APP_PATH="$(find "$PRODUCTS_DIR" -maxdepth 1 -name '*.app' -print | head -n 1)"
+          if [ -z "$APP_PATH" ] || [ ! -d "$APP_PATH" ]; then
+            echo "::error::Built .app bundle not found in $PRODUCTS_DIR"
+            exit 1
+          fi
+          echo "Found app bundle: $APP_PATH"
+
+          INFO_PLIST="$APP_PATH/Info.plist"
+          BUNDLE_ID="$(plutil -extract CFBundleIdentifier raw "$INFO_PLIST")"
+          PLATFORM_NAME="$(plutil -extract DTPlatformName raw "$INFO_PLIST")"
+          MIN_OS="$(plutil -extract MinimumOSVersion raw "$INFO_PLIST")"
+          EXECUTABLE_NAME="$(plutil -extract CFBundleExecutable raw "$INFO_PLIST")"
+          BIN_PATH="$APP_PATH/$EXECUTABLE_NAME"
+
+          echo "CFBundleIdentifier: $BUNDLE_ID"
+          echo "DTPlatformName: $PLATFORM_NAME"
+          echo "MinimumOSVersion: $MIN_OS"
+          echo "CFBundleExecutable: $EXECUTABLE_NAME"
+
+          if [ "$BUNDLE_ID" != "ai.newsedge.ios" ]; then
+            echo "::error::Expected bundle ID ai.newsedge.ios, got $BUNDLE_ID"
+            exit 1
+          fi
+          if [ "$PLATFORM_NAME" != "iphoneos" ]; then
+            echo "::error::Expected DTPlatformName iphoneos (device build), got $PLATFORM_NAME"
+            exit 1
+          fi
+
+          echo "=== Binary architecture check ==="
+          file "$BIN_PATH"
+          lipo -info "$BIN_PATH"
+          if ! lipo -info "$BIN_PATH" | grep -q 'arm64'; then
+            echo "::error::Device arm64 slice missing in $BIN_PATH"
+            exit 1
+          fi
+
+          rm -rf build-ipa NEWSEDGE-unsigned.ipa
+          mkdir -p build-ipa/Payload
+          cp -R "$APP_PATH" build-ipa/Payload/NEWSEDGE.app
+          (cd build-ipa && zip -qry ../NEWSEDGE-unsigned.ipa Payload)
+
+          echo "=== Packaged IPA ==="
+          ls -lh NEWSEDGE-unsigned.ipa
+          echo "=== Top-level Payload contents ==="
+          unzip -l NEWSEDGE-unsigned.ipa | head -n 40
+          unzip -l NEWSEDGE-unsigned.ipa | grep -q "Payload/NEWSEDGE.app/Info.plist"
+          unzip -l NEWSEDGE-unsigned.ipa | grep -q "Payload/NEWSEDGE.app/$EXECUTABLE_NAME"
+          echo "Verified Payload/NEWSEDGE.app/Info.plist and executable inside NEWSEDGE-unsigned.ipa."
+
+      - name: Upload unsigned IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: NEWSEDGE-unsigned-IPA
+          path: ios-app/NEWSEDGE-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 30
