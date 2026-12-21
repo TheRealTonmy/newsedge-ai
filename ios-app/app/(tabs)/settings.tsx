@@ -41,6 +41,10 @@ export default function SettingsScreen() {
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
+    setUrlDraft(apiBaseUrl);
+  }, [apiBaseUrl]);
+
+  useEffect(() => {
     setTokenDraft(apiAuthToken);
   }, [apiAuthToken]);
 
@@ -238,6 +242,11 @@ export default function SettingsScreen() {
             },
           ]}
         />
+        {/(?:127\.0\.0\.1|localhost)/i.test(apiBaseUrl) && (
+          <Text style={[styles.diagHint, { color: palette.watch }]}>
+            Physical iPhones cannot reach localhost. Enter your public HTTPS backend URL (e.g. https://api.yourdomain.com).
+          </Text>
+        )}
         <TextInput
           value={tokenDraft}
           onChangeText={setTokenDraft}

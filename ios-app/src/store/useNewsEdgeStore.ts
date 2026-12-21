@@ -14,8 +14,15 @@ import { WsStatus } from '@/services/wsClient';
 export type ThemeOverride = 'system' | 'light' | 'dark';
 
 const SECURE_AUTH_TOKEN_KEY = 'newsedge_api_auth_token';
+const SECURE_API_BASE_URL_KEY = 'newsedge_api_base_url';
+const SECURE_THEME_OVERRIDE_KEY = 'newsedge_theme_override';
+const SECURE_DEVICE_ID_KEY = 'newsedge_device_id';
 const DEFAULT_API_URL =
   (Constants.expoConfig?.extra?.defaultApiUrl as string | undefined) || 'http://127.0.0.1:8000';
+
+function generateDeviceId(): string {
+  return `ios26-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
 
 interface NewsEdgeState {
   apiBaseUrl: string;
@@ -34,6 +41,7 @@ interface NewsEdgeState {
   setApiBaseUrl: (url: string) => void;
   setApiAuthToken: (token: string) => void;
   hydrateAuthToken: () => Promise<void>;
+  hydratePersistedState: () => Promise<void>;
   setThemeOverride: (mode: ThemeOverride) => void;
   setIncludeSynthetic: (value: boolean) => void;
   setSignalFilter: (filter: SignalType | 'ALL') => void;
@@ -61,7 +69,16 @@ export const useNewsEdgeStore = create<NewsEdgeState>((set, get) => ({
   watchlist: [],
   health: null,
 
-  setApiBaseUrl: (apiBaseUrl) => set({ apiBaseUrl }),
+  setApiBaseUrl: (apiBaseUrl) => {
+    const cleaned = apiBaseUrl.trim().replace(/\/+$/, '');
+    const nextUrl = cleaned || DEFAULT_API_URL;
+    set({ apiBaseUrl: nextUrl });
+    if (cleaned) {
+      SecureStore.setItemAsync(SECURE_API_BASE_URL_KEY, nextUrl).catch(() => undefined);
+    } else {
+      SecureStore.deleteItemAsync(SECURE_API_BASE_URL_KEY).catch(() => undefined);
+    }
+  },
   setApiAuthToken: (token) => {
     const cleaned = token.trim();
     setApiClientAuthToken(cleaned);
@@ -72,19 +89,53 @@ export const useNewsEdgeStore = create<NewsEdgeState>((set, get) => ({
       SecureStore.deleteItemAsync(SECURE_AUTH_TOKEN_KEY).catch(() => undefined);
     }
   },
-  hydrateAuthToken: async () => {
+  hydratePersistedState: async () => {
     try {
-      const saved = await SecureStore.getItemAsync(SECURE_AUTH_TOKEN_KEY);
-      if (saved && saved.trim()) {
-        const cleaned = saved.trim();
+      const [savedToken, savedUrl, savedTheme, savedDeviceId] = await Promise.all([
+        SecureStore.getItemAsync(SECURE_AUTH_TOKEN_KEY),
+        SecureStore.getItemAsync(SECURE_API_BASE_URL_KEY),
+        SecureStore.getItemAsync(SECURE_THEME_OVERRIDE_KEY),
+        SecureStore.getItemAsync(SECURE_DEVICE_ID_KEY),
+      ]);
+
+      const patch: Partial<NewsEdgeState> = {};
+
+      if (savedToken && savedToken.trim()) {
+        const cleaned = savedToken.trim();
         setApiClientAuthToken(cleaned);
-        set({ apiAuthToken: cleaned });
+        patch.apiAuthToken = cleaned;
+      }
+
+      if (savedUrl && savedUrl.trim()) {
+        patch.apiBaseUrl = savedUrl.trim().replace(/\/+$/, '');
+      }
+
+      if (savedTheme === 'system' || savedTheme === 'light' || savedTheme === 'dark') {
+        patch.themeOverride = savedTheme;
+      }
+
+      if (savedDeviceId && savedDeviceId.trim()) {
+        patch.deviceId = savedDeviceId.trim();
+      } else {
+        const generated = generateDeviceId();
+        patch.deviceId = generated;
+        SecureStore.setItemAsync(SECURE_DEVICE_ID_KEY, generated).catch(() => undefined);
+      }
+
+      if (Object.keys(patch).length > 0) {
+        set(patch);
       }
     } catch {
       // Ignore secure storage unavailability on simulator/web
     }
   },
-  setThemeOverride: (themeOverride) => set({ themeOverride }),
+  hydrateAuthToken: async () => {
+    await get().hydratePersistedState();
+  },
+  setThemeOverride: (themeOverride) => {
+    set({ themeOverride });
+    SecureStore.setItemAsync(SECURE_THEME_OVERRIDE_KEY, themeOverride).catch(() => undefined);
+  },
   setIncludeSynthetic: (includeSynthetic) =>
     set((state) => ({
       includeSynthetic,

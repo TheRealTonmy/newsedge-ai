@@ -6,13 +6,13 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
   slug: 'newsedge-ai',
   version: '1.0.0',
   orientation: 'portrait',
+  icon: './assets/icon.png',
   scheme: 'newsedge',
   userInterfaceStyle: 'automatic',
   platforms: ['ios'],
   ios: {
     bundleIdentifier: 'ai.newsedge.ios',
     buildNumber: '1',
-    deploymentTarget: '26.0',
     supportsTablet: false,
     entitlements: {
       'aps-environment': process.env.APP_ENV === 'production' ? 'production' : 'development',
@@ -26,6 +26,22 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
   },
   plugins: [
     'expo-router',
+    [
+      'expo-splash-screen',
+      {
+        image: './assets/splash-icon.png',
+        resizeMode: 'contain',
+        backgroundColor: '#07101F',
+      },
+    ],
+    [
+      'expo-build-properties',
+      {
+        ios: {
+          deploymentTarget: '26.0',
+        },
+      },
+    ],
     [
       'expo-notifications',
       {
@@ -42,5 +58,12 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
     advisoryOnly: true,
     minIosVersion: '26.0',
     defaultApiUrl: process.env.EXPO_PUBLIC_API_URL || 'http://127.0.0.1:8000',
+    ...(process.env.EAS_PROJECT_ID
+      ? {
+          eas: {
+            projectId: process.env.EAS_PROJECT_ID,
+          },
+        }
+      : {}),
   },
 });

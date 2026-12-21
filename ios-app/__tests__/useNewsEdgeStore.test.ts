@@ -104,4 +104,37 @@ describe('useNewsEdgeStore', () => {
     expect(useNewsEdgeStore.getState().signals.map((s) => s.id)).toEqual(['live-1']);
     expect(useNewsEdgeStore.getState().news.map((n) => n.id)).toEqual(['live-art-1']);
   });
+
+  it('persists apiBaseUrl and themeOverride and hydrates saved SecureStore values', async () => {
+    const SecureStore = require('expo-secure-store');
+    const saved: Record<string, string> = {};
+    (SecureStore.setItemAsync as jest.Mock).mockImplementation(async (k: string, v: string) => {
+      saved[k] = v;
+    });
+    (SecureStore.getItemAsync as jest.Mock).mockImplementation(async (k: string) => saved[k] ?? null);
+    (SecureStore.deleteItemAsync as jest.Mock).mockImplementation(async (k: string) => {
+      delete saved[k];
+    });
+
+    const store = useNewsEdgeStore.getState();
+    store.setApiBaseUrl('https://api.newsedge.example/');
+    store.setThemeOverride('dark');
+    await Promise.resolve();
+
+    expect(saved.newsedge_api_base_url).toBe('https://api.newsedge.example');
+    expect(saved.newsedge_theme_override).toBe('dark');
+
+    useNewsEdgeStore.setState({
+      apiBaseUrl: 'http://127.0.0.1:8000',
+      themeOverride: 'system',
+      deviceId: 'ios26-newsedge-device-local',
+    });
+
+    await useNewsEdgeStore.getState().hydratePersistedState();
+    const hydrated = useNewsEdgeStore.getState();
+    expect(hydrated.apiBaseUrl).toBe('https://api.newsedge.example');
+    expect(hydrated.themeOverride).toBe('dark');
+    expect(hydrated.deviceId).toMatch(/^ios26-/);
+    expect(saved.newsedge_device_id).toBe(hydrated.deviceId);
+  });
 });

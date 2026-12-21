@@ -15,7 +15,7 @@ export default function RootLayout() {
 
   const apiBaseUrl = useNewsEdgeStore((s) => s.apiBaseUrl);
   const apiAuthToken = useNewsEdgeStore((s) => s.apiAuthToken);
-  const hydrateAuthToken = useNewsEdgeStore((s) => s.hydrateAuthToken);
+  const hydratePersistedState = useNewsEdgeStore((s) => s.hydratePersistedState);
   const deviceId = useNewsEdgeStore((s) => s.deviceId);
   const includeSynthetic = useNewsEdgeStore((s) => s.includeSynthetic);
   const setHealth = useNewsEdgeStore((s) => s.setHealth);
@@ -30,8 +30,8 @@ export default function RootLayout() {
   const wsRef = useRef<NewsEdgeWsClient | null>(null);
 
   useEffect(() => {
-    hydrateAuthToken();
-  }, [hydrateAuthToken]);
+    hydratePersistedState();
+  }, [hydratePersistedState]);
 
   useEffect(() => {
     let active = true;
@@ -85,13 +85,27 @@ export default function RootLayout() {
   }, [apiAuthToken, apiBaseUrl, deviceId, includeSynthetic, setHealth, setLastLatencyMs, setNews, setSignals, setWatchlist, setWsStatus, upsertNews, upsertSignal]);
 
   useEffect(() => {
+    let active = true;
+    Notifications.getLastNotificationResponseAsync()
+      .then((response) => {
+        if (!active || !response) return;
+        const data = response.notification.request.content.data as { signalId?: string } | undefined;
+        if (data?.signalId) {
+          router.push(`/signal/${data.signalId}`);
+        }
+      })
+      .catch(() => undefined);
+
     const sub = Notifications.addNotificationResponseReceivedListener((response) => {
       const data = response.notification.request.content.data as { signalId?: string } | undefined;
       if (data?.signalId) {
         router.push(`/signal/${data.signalId}`);
       }
     });
-    return () => sub.remove();
+    return () => {
+      active = false;
+      sub.remove();
+    };
   }, [router]);
 
   return (
