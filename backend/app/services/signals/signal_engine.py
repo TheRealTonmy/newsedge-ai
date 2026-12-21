@@ -45,6 +45,7 @@ class SignalEngine:
         catalyst: CatalystExtraction,
         snapshot: MarketSnapshotData | None,
         ticker_role: str = "primary",
+        conflicting_bearish_reasons: list[str] | None = None,
     ) -> SignalEvaluationResult:
         # ------------------------------------------------------------------
         # Gate 1: Source Credibility
@@ -93,11 +94,29 @@ class SignalEngine:
 
         if snapshot is None or snapshot.last_price is None or snapshot.last_price <= 0:
             g3_detail = "Awaiting live market snapshot confirmation (no price tape)."
+        elif snapshot.market_session == "closed" and not snapshot.is_synthetic:
+            g3_passed = False
+            reaction_score = 0.35
+            g3_detail = (
+                "US market session closed — awaiting live session price confirmation."
+            )
+        elif (
+            snapshot.price_move_5m_pct is None
+            and snapshot.price_move_30m_pct is None
+            and snapshot.post_news_price_change_pct is None
+        ):
+            g3_passed = False
+            reaction_score = 0.25
+            g3_detail = "No intraday price reaction bars available."
         else:
-            move_5m = snapshot.price_move_5m_pct or 0.0
-            move_30m = snapshot.price_move_30m_pct or 0.0
+            raw_5m = snapshot.price_move_5m_pct
+            raw_30m = snapshot.price_move_30m_pct
+            raw_post = snapshot.post_news_price_change_pct
+            move_5m = raw_5m if raw_5m is not None else 0.0
+            move_30m = raw_30m if raw_30m is not None else 0.0
             day_chg = snapshot.day_change_pct or 0.0
             rvol_val = snapshot.rvol or 0.0
+            eff_short = raw_post if raw_post is not None else raw_5m
             vwap_dist_atr: float | None = None
             if snapshot.vwap and snapshot.atr_14 and snapshot.atr_14 > 0:
                 vwap_dist_atr = abs(snapshot.last_price - snapshot.vwap) / snapshot.atr_14
@@ -119,25 +138,70 @@ class SignalEngine:
                     if vwap_dist_atr is not None
                     else f"Extended price action (30m {move_30m:+.1f}%, day {day_chg:+.1f}%)."
                 )
-            elif catalyst.direction == "BULLISH" and move_5m < -2.0 and rvol_val >= 2.0:
+            elif (
+                catalyst.priced_in_assessment == "PARTIALLY_PRICED_IN"
+                and (day_chg > 12.0 or move_30m > 10.0)
+            ):
+                chasing_trap = True
+                reaction_score = 0.35
+                g3_detail = (
+                    f"Partially priced-in extended run (30m {move_30m:+.1f}%, "
+                    f"day {day_chg:+.1f}%) triggers anti-chasing guard."
+                )
+            elif (
+                catalyst.direction == "BULLISH"
+                and raw_post is not None
+                and raw_post <= -2.0
+                and rvol_val >= 1.5
+            ):
                 sell_the_news = True
                 reaction_score = 0.10
                 g3_detail = (
-                    f"Sell-the-news rejection: stock dropped {move_5m:.1f}% in 5m on {rvol_val:.1f}x RVOL."
+                    f"Sell-the-news rejection: stock dropped {raw_post:.1f}% post-news on {rvol_val:.1f}x RVOL."
                 )
-            elif catalyst.direction == "BULLISH" and move_5m >= 0.0 and move_30m >= 0.0:
+            elif catalyst.direction == "BULLISH" and raw_5m is not None and raw_5m < -2.0 and rvol_val >= 2.0:
+                sell_the_news = True
+                reaction_score = 0.10
+                g3_detail = (
+                    f"Sell-the-news rejection: stock dropped {raw_5m:.1f}% in 5m on {rvol_val:.1f}x RVOL."
+                )
+            elif catalyst.direction == "BULLISH" and raw_post is not None and raw_post <= -1.0:
+                reaction_score = 0.25
+                g3_detail = (
+                    f"Negative post-news reaction ({raw_post:+.1f}%) contradicts bullish catalyst."
+                )
+            elif (
+                catalyst.direction == "BULLISH"
+                and (
+                    (eff_short is not None and eff_short >= 0.25)
+                    or (raw_30m is not None and raw_30m >= 0.40)
+                )
+                and (eff_short is None or eff_short >= 0.0)
+                and (raw_30m is None or raw_30m >= 0.0)
+            ):
                 g3_passed = True
                 # Optimal constructive breakout sits between +0.5% and +10%
                 reaction_score = 0.92 if 0.5 <= move_30m <= 10.0 else 0.78
-                g3_detail = f"Constructive tape confirmation (5m {move_5m:+.1f}%, 30m {move_30m:+.1f}%)."
-            elif catalyst.direction == "BEARISH" and move_5m <= 0.0:
+                if raw_post is not None:
+                    g3_detail = (
+                        f"Constructive tape confirmation (post-news {raw_post:+.1f}%, "
+                        f"5m {move_5m:+.1f}%, 30m {move_30m:+.1f}%)."
+                    )
+                else:
+                    g3_detail = (
+                        f"Constructive tape confirmation (5m {move_5m:+.1f}%, 30m {move_30m:+.1f}%)."
+                    )
+            elif catalyst.direction == "BEARISH" and (
+                (eff_short is not None and eff_short <= 0.0)
+                or (raw_30m is not None and raw_30m <= 0.0)
+            ):
                 reaction_score = 0.85
                 g3_passed = True
                 g3_detail = f"Downside tape confirmation (5m {move_5m:+.1f}%, 30m {move_30m:+.1f}%)."
             else:
-                reaction_score = 0.45
+                reaction_score = 0.40 if catalyst.direction == "BULLISH" else 0.45
                 g3_detail = (
-                    f"Price reaction mixed/unconfirmed (5m {move_5m:+.1f}%, 30m {move_30m:+.1f}%)."
+                    f"Price reaction flat/unconfirmed (5m {move_5m:+.1f}%, 30m {move_30m:+.1f}%)."
                 )
 
         # ------------------------------------------------------------------
@@ -225,13 +289,35 @@ class SignalEngine:
         # ------------------------------------------------------------------
         # Gate 6: Risk & Dilution Guard
         # ------------------------------------------------------------------
+        active_conflicts = [
+            r.strip() for r in (conflicting_bearish_reasons or []) if r and r.strip()
+        ]
+        has_bullish_conflict = catalyst.direction == "BULLISH" and bool(active_conflicts)
+        _severe_conflict_tokens = (
+            "dilution",
+            "regulatory",
+            "going-concern",
+            "going_concern",
+            "offering",
+            "sec_legal",
+            "fda_crl",
+        )
+        has_severe_conflict = has_bullish_conflict and any(
+            any(tok in reason.lower() for tok in _severe_conflict_tokens)
+            for reason in active_conflicts
+        )
+
         has_severe_risk = (
             catalyst.has_dilution_risk
             or catalyst.has_regulatory_risk
             or catalyst.has_going_concern_risk
             or catalyst.catalyst_type in _BEARISH_CATALYST_TYPES
         )
-        g6_passed = not has_severe_risk and catalyst.direction != "BEARISH"
+        g6_passed = (
+            not has_severe_risk
+            and catalyst.direction != "BEARISH"
+            and not has_bullish_conflict
+        )
         if has_severe_risk:
             risk_safety_score = 0.10
             flags = []
@@ -247,6 +333,10 @@ class SignalEngine:
         elif catalyst.direction == "BEARISH":
             risk_safety_score = 0.20
             g6_detail = "Catalyst direction is bearish."
+        elif has_bullish_conflict:
+            risk_safety_score = min(0.95, 0.25)
+            conflict_summary = "; ".join(active_conflicts[:2])
+            g6_detail = f"Conflicting 24h bearish/risk catalyst on ticker: {conflict_summary}."
         else:
             risk_safety_score = 0.95
             g6_detail = "No dilution, regulatory, or going-concern risks detected."
@@ -380,6 +470,14 @@ class SignalEngine:
         elif cred_score < 0.50 and catalyst.direction == "BULLISH":
             signal_type = "AVOID"
             primary_reason = f"Low-credibility bullish claim rejected: {g1_detail}"
+        elif has_severe_conflict:
+            signal_type = "AVOID"
+            primary_reason = f"BUY blocked by active conflicting risk catalyst: {g6_detail}"
+        elif has_bullish_conflict:
+            signal_type = "WATCH"
+            primary_reason = (
+                f"Downgraded from BUY due to conflicting 24h bearish catalyst: {g6_detail}"
+            )
         elif delayed_tape_block and catalyst.direction == "BULLISH":
             signal_type = "WATCH"
             primary_reason = (
@@ -428,6 +526,7 @@ class SignalEngine:
             risk_level = "EXTREME"
         elif (
             has_severe_risk
+            or has_bullish_conflict
             or chasing_trap
             or sell_the_news
             or not g5_passed

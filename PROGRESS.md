@@ -30,12 +30,17 @@
 ### Phase 6 — Push Notifications
 - Expo/APNs `PushDispatcher` with per-device verdict filters, minimum score thresholds, per-ticker `alert_tickers` filters, watchlist-only mode, quiet hours, 15-minute per-ticker cooldown, `DeviceNotRegistered` cleanup, and strict synthetic opt-in isolation.
 
-### Phase 7 — Verification Results
-- **Backend `pytest -v`**: **38/38 passed, 0 failed, 0 warnings** (9.83s).
+### Phase 7 — Verification Results & Phase 8 Senior Financial Systems Audit
+- **Senior Financial Systems Audit (P0–P2 Remediations)**:
+  - **Security (P0-1)**: Enforced optional Bearer authentication (`_safe_eq` constant-time UTF-8 `hmac.compare_digest`) across all non-health REST routers and `/ws/v1/stream` (`1008` on invalid token), disabled `allow_credentials` on wildcard CORS, and locked `/api/v1/dev/replay` in production.
+  - **Signal Quality (P0-2, P0-3, P0-4)**: Added 24-hour cross-article conflicting-news check (blocking `BUY` after recent same-ticker `BEARISH`/dilution/regulatory/going-concern signals); closed Gate 3 closed-market, missing-bars (`None`), flat-tape (`0.0%`), post-news sell-the-news, and `PARTIALLY_PRICED_IN` extended-run loopholes; cached `TickerExtractor` (300s TTL); auto-upserted verified SEC EDGAR tickers (`BTLN`, `NOK` live with zero fabricated prices); and downgraded 4+ ticker roundups to `role="mentioned"`.
+  - **Latency, Deduplication & Atomic Quota (P1-1..P1-3)**: Parallelized news polling via `asyncio.gather`, capped Redis Streams (`MAXLEN ~ 5000`) with pre-enqueue `dedup:ext:` filtering, expanded pundit/opinion recap patterns and Tier-3 (`0.55`) source scoring, isolated cross-company and `[synthetic]` L2 story clusters, and upgraded `QuotaManager` to atomic Redis Lua reservation plus a 300s `auth_error` upstream cooldown.
+  - **Transparency & WS Hardening (P2-1, P2-2)**: Documented both 6-Gate Composite and Bearish Severity formulas in `SCORING_METHODOLOGY_DOC`, removed LLM confidence-invention prompting, fixed tickerless WS filter leakage, and capped inbound WS frames at `4096` bytes.
+- **Backend `pytest -q`**: **51/51 passed, 0 failed** (38 baseline + 13 audit regression tests in `tests/test_audit_fixes.py`).
 - **iOS `tsc --noEmit`**: **0 errors**.
 - **iOS `jest --watchAll=false`**: **5/5 suites, 9/9 tests passed**.
 - **Expo iOS Production Bundle (`expo export --platform ios`)**: **2.7 MB Hermes bundle (`1,233 modules`)**.
-- **Live Server & WebSocket E2E (`uvicorn` on port `8000`)**: **361 live articles** persisted, `stream:dlq: 0`, all 14 real-time WebSocket frames (`7 news.created` + `7 signal.created` with full risk/horizon/bull/bear/invalidation payloads) verified live.
+- **Live Server & WebSocket E2E (`uvicorn` on port `8000`)**: **519 live articles** persisted, **66 tickers** (including live SEC auto-upserts), `stream:news:raw` bounded at `~5000`, `0` new DLQ failures under `auth_error` cooldown, and all 14 real-time WebSocket frames (`NVDA: BUY` & near-dup `WATCH`, `AAPL: WATCH`, `SYNP: AVOID`, `SMCI: AVOID`, `RIVN: BEARISH`, `MRNA: BEARISH`) verified live.
 
 ## Remaining Credentials & External Steps
 1. **Valid `GEMINI_API_KEY` (Required for live AI calls)**: The environment key currently present was rejected by Google AI Studio with `400 INVALID_ARGUMENT (API_KEY_INVALID)`. Providing a valid Google AI Studio key will immediately activate live Gemini structured extraction (and `/api/v1/monitoring/dashboard` now flags `status: "invalid_api_key"` honestly until updated).

@@ -39,7 +39,24 @@ _RECAP_PATTERNS = [
     re.compile(r"\bearnings\s+preview\b", re.I),
     re.compile(r"\bweek\s+ahead\b", re.I),
     re.compile(r"\bhere'?s\s+why\b", re.I),
+    re.compile(r"\bjim\s+cramer\b", re.I),
+    re.compile(r"\bno[- ]brainer\b", re.I),
+    re.compile(r"\bvalue\s+trap\b", re.I),
+    re.compile(r"\bshould\s+you\s+buy\b", re.I),
+    re.compile(r"\bis\s+it\s+a\s+buy\b", re.I),
+    re.compile(r"\bstocks?\s+to\s+buy\b", re.I),
+    re.compile(r"\btop\s+\d+\s+stocks?\b", re.I),
+    re.compile(r"\bstock\s+market\s+today\b", re.I),
+    re.compile(r"\bprice\s+prediction\b", re.I),
+    re.compile(r"\bwall\s+street\s+thinks\b", re.I),
+    re.compile(r"\b\d+\s+reasons?\s+to\s+(buy|sell)\b", re.I),
 ]
+_CASHTAG_EXTRACT_RE = re.compile(r"\$([A-Z][A-Z0-9.\-]{0,6})\b")
+_EXCHANGE_EXTRACT_RE = re.compile(
+    r"\(\s*(?:NASDAQ|NYSE|AMEX|NYSE\s*ARCA|OTC)\s*:\s*([A-Z][A-Z0-9.\-]{0,6})\s*\)",
+    re.I,
+)
+_SEC_CIK_EXTRACT_RE = re.compile(r"\((\d{10})\)")
 _TOKEN_RE = re.compile(r"[a-z0-9]+")
 _STOPWORDS = {
     "the", "a", "an", "and", "or", "for", "of", "to", "in", "on", "at", "by",
@@ -54,7 +71,10 @@ _TIER_1_SOURCES = (
 )
 _TIER_2_SOURCES = (
     "benzinga", "pr newswire", "barron", "marketwatch", "yahoo finance",
-    "investor's business daily", "zacks", "seeking alpha",
+    "investor's business daily",
+)
+_TIER_3_OPINION_SOURCES = (
+    "seeking alpha", "zacks", "motley fool", "investorplace", "24/7 wall st",
 )
 
 
@@ -69,6 +89,9 @@ def score_source_credibility(
     elif any(name in lowered for name in _TIER_1_SOURCES):
         base = 0.94
         tier = 1
+    elif any(name in lowered for name in _TIER_3_OPINION_SOURCES):
+        base = 0.55
+        tier = 3
     elif provider == "benzinga" or any(name in lowered for name in _TIER_2_SOURCES):
         base = 0.80
         tier = 2
@@ -201,11 +224,37 @@ class DedupResult:
     url_hash: str | None = None
 
 
+def _extract_explicit_tickers(event: RawNewsEvent) -> set[str]:
+    tickers: set[str] = {
+        t.strip().upper() for t in event.provider_tickers if t and t.strip()
+    }
+    hl = event.headline or ""
+    for m in _CASHTAG_EXTRACT_RE.finditer(hl):
+        tickers.add(m.group(1).upper())
+    for m in _EXCHANGE_EXTRACT_RE.finditer(hl):
+        tickers.add(m.group(1).upper())
+    return tickers
+
+
+def _extract_headline_tickers(text: str) -> set[str]:
+    tickers: set[str] = set()
+    for m in _CASHTAG_EXTRACT_RE.finditer(text or ""):
+        tickers.add(m.group(1).upper())
+    for m in _EXCHANGE_EXTRACT_RE.finditer(text or ""):
+        tickers.add(m.group(1).upper())
+    return tickers
+
+
+def _extract_sec_ciks(text: str) -> set[str]:
+    return {m.group(1) for m in _SEC_CIK_EXTRACT_RE.finditer(text or "")}
+
+
 class NewsDeduplicator:
     """Three-layer deduplicator: L1 exact, L2 SimHash/Jaccard cluster, L3 recap/age decay."""
 
     def __init__(self, cluster_lookback_hours: int = 24) -> None:
         self.cluster_lookback_hours = cluster_lookback_hours
+        self._local_cluster_tickers: dict[uuid.UUID, set[str]] = {}
 
     async def evaluate(
         self,
@@ -278,6 +327,8 @@ class NewsDeduplicator:
         normalized = normalize_headline(event.headline)
         tokens = tokenize_headline(normalized)
         simhash = compute_simhash(normalized)
+        event_tickers = _extract_explicit_tickers(event)
+        event_ciks = _extract_sec_ciks(event.headline)
         now = datetime.now(timezone.utc)
         cutoff = now - timedelta(hours=self.cluster_lookback_hours)
 
@@ -286,16 +337,34 @@ class NewsDeduplicator:
                 select(StoryCluster)
                 .where(StoryCluster.last_seen_at >= cutoff)
                 .order_by(StoryCluster.last_seen_at.desc())
-                .limit(200)
+                .limit(500)
             )
         ).scalars().all()
 
+        is_event_synthetic = bool(event.is_synthetic or event.provider == "synthetic_fixture")
         matched_cluster: StoryCluster | None = None
         for cluster in recent_clusters:
+            is_cluster_synthetic = cluster.canonical_headline.startswith("[synthetic] ")
+            if is_event_synthetic != is_cluster_synthetic:
+                continue
+            cluster_hl = cluster.canonical_headline.removeprefix("[synthetic] ")
             dist = hamming_distance_64(simhash, cluster.simhash)
-            cluster_tokens = tokenize_headline(cluster.canonical_headline)
+            cluster_tokens = tokenize_headline(cluster_hl)
             jaccard = jaccard_similarity(tokens, cluster_tokens)
             if dist <= 10 or jaccard >= 0.62:
+                # Guard against cross-company cluster collisions (e.g. boilerplate SEC 8-Ks)
+                cluster_ciks = _extract_sec_ciks(cluster_hl)
+                if event_ciks and cluster_ciks and not (event_ciks & cluster_ciks):
+                    continue
+                if event_tickers:
+                    cluster_tickers = _extract_headline_tickers(cluster_hl)
+                    if redis is not None:
+                        raw_syms = await redis.smembers(f"cluster:tickers:{cluster.id}")
+                        cluster_tickers.update(str(s).upper() for s in (raw_syms or ()))
+                    if cluster.id in self._local_cluster_tickers:
+                        cluster_tickers.update(self._local_cluster_tickers[cluster.id])
+                    if cluster_tickers and not (event_tickers & cluster_tickers):
+                        continue
                 matched_cluster = cluster
                 break
 
@@ -309,9 +378,12 @@ class NewsDeduplicator:
             is_near_dup = True
             novelty = min(base_novelty, 0.30)
         else:
+            stored_headline = normalized or event.headline.lower()
+            if is_event_synthetic:
+                stored_headline = f"[synthetic] {stored_headline}"
             new_cluster = StoryCluster(
                 id=uuid.uuid4(),
-                canonical_headline=normalized or event.headline.lower(),
+                canonical_headline=stored_headline,
                 simhash=simhash,
                 first_seen_at=now,
                 last_seen_at=now,
@@ -322,6 +394,15 @@ class NewsDeduplicator:
             cluster_id = new_cluster.id
             cluster_count = 1
             novelty = base_novelty
+
+        if event_tickers:
+            if len(self._local_cluster_tickers) >= 1000:
+                self._local_cluster_tickers.clear()
+            self._local_cluster_tickers.setdefault(cluster_id, set()).update(event_tickers)
+            if redis is not None:
+                c_key = f"cluster:tickers:{cluster_id}"
+                await redis.sadd(c_key, *sorted(event_tickers))
+                await redis.expire(c_key, 172_800)
 
         # L3 Recap / Retrospective Filter
         is_recap = detect_recap_headline(event.headline)

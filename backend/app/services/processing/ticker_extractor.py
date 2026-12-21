@@ -125,7 +125,17 @@ class TickerExtractor:
                 continue
             record(sym, 0.86, "headline_symbol", in_headline=True)
 
-        # Ensure at least highest-confidence match is primary if any ticker found
+        # Guard against multi-stock market roundups (4+ tickers in non-SEC articles)
+        if event.provider != "sec_edgar" and len(found) >= 4:
+            for sym, item in list(found.items()):
+                found[sym] = ExtractedTicker(
+                    symbol=item.symbol,
+                    role="mentioned",
+                    confidence=item.confidence,
+                    extraction_method=item.extraction_method,
+                )
+
+        # Ensure highest-confidence matches appear first
         ordered = sorted(
             found.values(),
             key=lambda x: (x.role == "primary", x.confidence),

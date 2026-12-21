@@ -35,10 +35,13 @@ TimeHorizon = Literal["INTRADAY", "SWING_1_5D", "MULTI_WEEK", "EVENT_DRIVEN"]
 UrgencyTier = Literal["IMMEDIATE", "HIGH", "STANDARD", "LOW_RECAP"]
 
 SCORING_METHODOLOGY_DOC = (
-    "6-Gate Deterministic Weighted Composite (0-100): Source Credibility 18% + "
+    "Dual Deterministic Scoring (0-100, zero invented confidence percentages): "
+    "(1) 6-Gate Bullish/Neutral Composite: Source Credibility 18% + "
     "News Novelty 17% + Market Reaction/Anti-Chasing 20% + Volume/RVOL 15% + "
-    "Liquidity/Spread 15% + Risk/Dilution Guard 15%. BUY requires all 6 gates passed, "
-    "primary ticker role, materiality >= 72, and composite >= 75. No invented confidence percentages."
+    "Liquidity/Spread 15% + Risk/Dilution Guard 15% (BUY requires all 6 gates passed, "
+    "primary ticker role, materiality >= 72, and composite >= 75); "
+    "(2) Bearish Severity Score (verified BEARISH verdicts): Source Credibility 30% + "
+    "News Novelty 20% + Materiality 30% + Max(Reaction, Volume) 20% (capped at 99)."
 )
 
 
@@ -67,7 +70,7 @@ class CatalystExtraction(BaseModel):
     bearish_arguments: list[str] = Field(default_factory=list)
     invalidation_conditions: list[str] = Field(default_factory=list)
     reasoning_summary: str
-    llm_confidence: float = Field(ge=0.0, le=1.0)
+    llm_confidence: float = Field(default=0.0, ge=0.0, le=1.0)
 
 
 class BatchCatalystItem(BaseModel):

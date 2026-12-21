@@ -40,7 +40,12 @@ async def monitoring_dashboard() -> dict[str, Any]:
             rpd_limit=settings.effective_gemini_rpd,
         )
         ai_last_err = str(ai_metrics.get("last_error") or "")
-        ai_auth_err = "API_KEY_INVALID" in ai_last_err.upper() or "401" in ai_last_err
+        ai_auth_err = (
+            ai_metrics.get("rate_limit_status") == "auth_error"
+            or "API_KEY_INVALID" in ai_last_err.upper()
+            or "401" in ai_last_err
+            or "403" in ai_last_err
+        )
         ai_info = {
             "provider_id": "gemini",
             "model": settings.gemini_model,

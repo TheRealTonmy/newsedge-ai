@@ -1,12 +1,16 @@
 from __future__ import annotations
 
 import logging
+import re
+import time
 import uuid
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any
 
 import redis.asyncio as aioredis
-from sqlalchemy import select
+from sqlalchemy import or_, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
@@ -38,11 +42,27 @@ from app.services.market.massive_client import build_synthetic_snapshot
 from app.services.market.router import MarketDataRouter
 from app.services.notifications.push_dispatcher import PushDispatcher
 from app.services.processing.deduplicator import NewsDeduplicator
-from app.services.processing.ticker_extractor import TickerExtractor
+from app.services.processing.ticker_extractor import AMBIGUOUS_SYMBOLS, TickerExtractor
 from app.services.quota.quota_manager import QuotaManager
 from app.services.signals.signal_engine import SignalEngine
 
 logger = logging.getLogger(__name__)
+
+_VALID_TICKER_RE = re.compile(r"^[A-Z][A-Z0-9.\-]{0,9}$")
+_SEC_COMPANY_RE = re.compile(
+    r"(?:(?:8-K|6-K|S-3|10-K|10-Q|4|SC\s*13[DG])(?:/A)?\s*-\s*|—\s*)([^(\[]+?)\s*\(\d{10}\)",
+    re.IGNORECASE,
+)
+
+
+def _extract_sec_company_name(headline: str, fallback_symbol: str) -> str:
+    match = _SEC_COMPANY_RE.search(headline or "")
+    if match:
+        cleaned = re.sub(r"^\s*(?:8-K|6-K|S-3|10-K|10-Q)(?:/A)?\s*-\s*", "", match.group(1), flags=re.I)
+        cleaned = cleaned.strip(" -—:,")
+        if len(cleaned) >= 2:
+            return cleaned[:255]
+    return fallback_symbol
 
 
 class StreamPipeline:
@@ -69,10 +89,65 @@ class StreamPipeline:
         self.catalyst_analyzer = catalyst_analyzer or CatalystAnalyzer(settings)
         self.signal_engine = signal_engine or SignalEngine()
         self.push_dispatcher = push_dispatcher or PushDispatcher(settings)
+        self._cached_extractor: TickerExtractor | None = None
+        self._extractor_cached_at: float = 0.0
+        self._extractor_ttl_seconds: float = 300.0
+
+    async def _get_ticker_extractor(
+        self, session: AsyncSession, *, force_refresh: bool = False
+    ) -> TickerExtractor:
+        now = time.monotonic()
+        if (
+            force_refresh
+            or self._cached_extractor is None
+            or (now - self._extractor_cached_at) >= self._extractor_ttl_seconds
+        ):
+            universe = (
+                await session.execute(select(Ticker).where(Ticker.is_active.is_(True)))
+            ).scalars().all()
+            self._cached_extractor = TickerExtractor(list(universe))
+            self._extractor_cached_at = now
+        return self._cached_extractor
+
+    async def _ensure_sec_tickers(
+        self,
+        session: AsyncSession,
+        event: RawNewsEvent,
+        extractor: TickerExtractor,
+    ) -> bool:
+        """Auto-upsert authoritative SEC CIK-mapped tickers missing from universe (zero invented prices)."""
+        inserted_any = False
+        for raw_sym in event.provider_tickers:
+            sym = raw_sym.strip().upper()
+            if not _VALID_TICKER_RE.match(sym) or sym in extractor.by_symbol:
+                continue
+            company_name = _extract_sec_company_name(event.headline, sym)
+            stmt = (
+                pg_insert(Ticker)
+                .values(
+                    symbol=sym,
+                    company_name=company_name,
+                    exchange="US",
+                    sector=None,
+                    market_cap=None,
+                    aliases=[],
+                    requires_qualifier=(sym in AMBIGUOUS_SYMBOLS),
+                    is_active=True,
+                )
+                .on_conflict_do_nothing(index_elements=[Ticker.symbol])
+            )
+            await session.execute(stmt)
+            inserted_any = True
+        if inserted_any:
+            await session.flush()
+        return inserted_any
 
     async def enqueue_raw_news(
         self, redis: aioredis.Redis, event: RawNewsEvent
     ) -> str:
+        if not event.is_synthetic and event.provider != "synthetic_fixture":
+            if await redis.exists(f"dedup:ext:{event.provider}:{event.external_id}"):
+                return ""
         return await xadd_event(redis, STREAM_NEWS_RAW, event.model_dump(mode="json"))
 
     async def drain_all_stages(
@@ -194,10 +269,11 @@ class StreamPipeline:
         if dedup_res.is_exact_duplicate:
             return False
 
-        universe = (
-            await session.execute(select(Ticker).where(Ticker.is_active.is_(True)))
-        ).scalars().all()
-        extractor = TickerExtractor(list(universe))
+        extractor = await self._get_ticker_extractor(session)
+        if event.provider == "sec_edgar" and event.provider_tickers:
+            upserted = await self._ensure_sec_tickers(session, event, extractor)
+            if upserted:
+                extractor = await self._get_ticker_extractor(session, force_refresh=True)
         extracted_tickers = extractor.extract(event)
 
         article = NewsArticle(
@@ -544,6 +620,42 @@ class StreamPipeline:
         session.add(catalyst_row)
         await session.flush()
 
+        cutoff_24h = datetime.now(timezone.utc) - timedelta(hours=24)
+        conflict_rows = (
+            await session.execute(
+                select(TradingSignal, CatalystAnalysis)
+                .join(CatalystAnalysis, TradingSignal.catalyst_id == CatalystAnalysis.id)
+                .where(
+                    TradingSignal.symbol == symbol,
+                    TradingSignal.is_synthetic.is_(is_syn),
+                    TradingSignal.article_id != article.id,
+                    TradingSignal.created_at >= cutoff_24h,
+                    or_(
+                        TradingSignal.signal_type == "BEARISH",
+                        CatalystAnalysis.has_dilution_risk.is_(True),
+                        CatalystAnalysis.has_regulatory_risk.is_(True),
+                        CatalystAnalysis.has_going_concern_risk.is_(True),
+                    ),
+                )
+                .order_by(TradingSignal.created_at.desc())
+                .limit(5)
+            )
+        ).all()
+        conflicting_reasons: list[str] = []
+        for prev_sig, prev_cat in conflict_rows:
+            tags: list[str] = []
+            if prev_cat.has_dilution_risk:
+                tags.append("dilution")
+            if prev_cat.has_regulatory_risk:
+                tags.append("regulatory")
+            if prev_cat.has_going_concern_risk:
+                tags.append("going-concern")
+            if prev_sig.signal_type == "BEARISH" and not tags:
+                tags.append("bearish")
+            conflicting_reasons.append(
+                f"{prev_sig.signal_type} ({prev_cat.catalyst_type}: {'/'.join(tags)})"
+            )
+
         eval_res = self.signal_engine.evaluate(
             source_credibility_score=article.source_credibility_score,
             source_name=article.source_name,
@@ -552,6 +664,7 @@ class StreamPipeline:
             catalyst=catalyst_ext,
             snapshot=snapshot_data,
             ticker_role=ticker_role,
+            conflicting_bearish_reasons=conflicting_reasons or None,
         )
 
         snap_uuid = uuid.UUID(market_snapshot_id) if market_snapshot_id else None

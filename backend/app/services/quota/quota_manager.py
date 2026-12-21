@@ -42,6 +42,59 @@ class QuotaDecision:
     rpd_limit: int = 0
 
 
+_RESERVE_QUOTA_LUA = """
+local rpm_key = KEYS[1]
+local tpm_key = KEYS[2]
+local rpd_key = KEYS[3]
+local stats_key = KEYS[4]
+
+local rpm_limit = tonumber(ARGV[1])
+local tpm_limit = tonumber(ARGV[2])
+local rpd_limit = tonumber(ARGV[3])
+local est_tokens = tonumber(ARGV[4])
+local now_ts = tonumber(ARGV[5])
+local next_min_ts = tonumber(ARGV[6])
+local next_mid_ts = tonumber(ARGV[7])
+
+local rpm_used = tonumber(redis.call('GET', rpm_key) or '0')
+local tpm_used = tonumber(redis.call('GET', tpm_key) or '0')
+local rpd_used = tonumber(redis.call('GET', rpd_key) or '0')
+
+local cooldown_raw = redis.call('HGET', stats_key, 'cooldown_until')
+if cooldown_raw then
+    local cooldown_until = tonumber(cooldown_raw)
+    if cooldown_until and cooldown_until > now_ts then
+        local st = redis.call('HGET', stats_key, 'rate_limit_status') or 'cooldown'
+        return {0, st, cooldown_raw, rpm_used, tpm_used, rpd_used}
+    end
+end
+
+if rpd_used >= rpd_limit then
+    redis.call('HSET', stats_key, 'rate_limit_status', 'rpd_exhausted', 'cooldown_until', tostring(next_mid_ts))
+    redis.call('EXPIRE', stats_key, 172800)
+    return {0, 'rpd_exhausted', tostring(next_mid_ts), rpm_used, tpm_used, rpd_used}
+end
+
+if rpm_used >= rpm_limit or (tpm_used + est_tokens) > tpm_limit then
+    local reason = (rpm_used >= rpm_limit) and 'rpm_throttled' or 'tpm_throttled'
+    redis.call('HSET', stats_key, 'rate_limit_status', reason)
+    redis.call('EXPIRE', stats_key, 172800)
+    return {0, reason, tostring(next_min_ts), rpm_used, tpm_used, rpd_used}
+end
+
+local new_rpm = redis.call('INCR', rpm_key)
+redis.call('EXPIRE', rpm_key, 120)
+local new_tpm = redis.call('INCRBY', tpm_key, math.max(0, est_tokens))
+redis.call('EXPIRE', tpm_key, 120)
+local new_rpd = redis.call('INCR', rpd_key)
+redis.call('EXPIRE', rpd_key, 172800)
+redis.call('HSET', stats_key, 'rate_limit_status', 'ok')
+redis.call('EXPIRE', stats_key, 172800)
+
+return {1, 'ok', '0', new_rpm, new_tpm, new_rpd}
+"""
+
+
 class QuotaManager:
     """Redis-backed free-tier quota guard, usage monitor, and deferred AI retry queue."""
 
@@ -68,91 +121,37 @@ class QuotaManager:
         rpd_key = f"quota:{provider}:rpd:{day}"
         stats_key = f"quota:{provider}:stats:{day}"
 
-        # Check active upstream cooldown (e.g. after 429 RESOURCE_EXHAUSTED)
-        cooldown_raw = await self.redis.hget(stats_key, "cooldown_until")
-        if cooldown_raw:
-            try:
-                cooldown_until = float(cooldown_raw)
-                if cooldown_until > now_ts:
-                    status = await self.redis.hget(stats_key, "rate_limit_status") or "cooldown"
-                    rpm_used = int(await self.redis.get(rpm_key) or 0)
-                    tpm_used = int(await self.redis.get(tpm_key) or 0)
-                    rpd_used = int(await self.redis.get(rpd_key) or 0)
-                    return QuotaDecision(
-                        allowed=False,
-                        reason=str(status),
-                        retry_at_epoch=cooldown_until,
-                        rpm_used=rpm_used,
-                        rpm_limit=rpm_limit,
-                        tpm_used=tpm_used,
-                        tpm_limit=tpm_limit,
-                        rpd_used=rpd_used,
-                        rpd_limit=rpd_limit,
-                    )
-            except (TypeError, ValueError):
-                pass
-
-        rpm_used = int(await self.redis.get(rpm_key) or 0)
-        tpm_used = int(await self.redis.get(tpm_key) or 0)
-        rpd_used = int(await self.redis.get(rpd_key) or 0)
-
-        if rpd_used >= rpd_limit:
-            retry_at = next_midnight_pacific_epoch(ref)
-            await self.redis.hset(
-                stats_key,
-                mapping={
-                    "rate_limit_status": "rpd_exhausted",
-                    "cooldown_until": str(retry_at),
-                },
-            )
-            await self.redis.expire(stats_key, 172_800)
-            return QuotaDecision(
-                allowed=False,
-                reason="rpd_exhausted",
-                retry_at_epoch=retry_at,
-                rpm_used=rpm_used,
-                rpm_limit=rpm_limit,
-                tpm_used=tpm_used,
-                tpm_limit=tpm_limit,
-                rpd_used=rpd_used,
-                rpd_limit=rpd_limit,
-            )
-
-        if rpm_used >= rpm_limit or (tpm_used + estimated_tokens) > tpm_limit:
-            retry_at = next_minute_epoch(ref)
-            reason = "rpm_throttled" if rpm_used >= rpm_limit else "tpm_throttled"
-            await self.redis.hset(stats_key, "rate_limit_status", reason)
-            await self.redis.expire(stats_key, 172_800)
-            return QuotaDecision(
-                allowed=False,
-                reason=reason,
-                retry_at_epoch=retry_at,
-                rpm_used=rpm_used,
-                rpm_limit=rpm_limit,
-                tpm_used=tpm_used,
-                tpm_limit=tpm_limit,
-                rpd_used=rpd_used,
-                rpd_limit=rpd_limit,
-            )
-
-        # Reserve atomically
-        new_rpm = int(await self.redis.incr(rpm_key))
-        await self.redis.expire(rpm_key, 120)
-        new_tpm = int(await self.redis.incrby(tpm_key, max(0, estimated_tokens)))
-        await self.redis.expire(tpm_key, 120)
-        new_rpd = int(await self.redis.incr(rpd_key))
-        await self.redis.expire(rpd_key, 172_800)
-        await self.redis.hset(stats_key, "rate_limit_status", "ok")
-        await self.redis.expire(stats_key, 172_800)
+        res = await self.redis.eval(  # type: ignore[misc]
+            _RESERVE_QUOTA_LUA,
+            4,
+            rpm_key,
+            tpm_key,
+            rpd_key,
+            stats_key,
+            int(rpm_limit),
+            int(tpm_limit),
+            int(rpd_limit),
+            max(0, int(estimated_tokens)),
+            f"{now_ts:.6f}",
+            f"{next_minute_epoch(ref):.6f}",
+            f"{next_midnight_pacific_epoch(ref):.6f}",
+        )
+        allowed = bool(int(res[0]))
+        reason = str(res[1])
+        retry_at = float(res[2]) if not allowed else 0.0
+        rpm_used = int(res[3])
+        tpm_used = int(res[4])
+        rpd_used = int(res[5])
 
         return QuotaDecision(
-            allowed=True,
-            reason="ok",
-            rpm_used=new_rpm,
+            allowed=allowed,
+            reason=reason,
+            retry_at_epoch=retry_at,
+            rpm_used=rpm_used,
             rpm_limit=rpm_limit,
-            tpm_used=new_tpm,
+            tpm_used=tpm_used,
             tpm_limit=tpm_limit,
-            rpd_used=new_rpd,
+            rpd_used=rpd_used,
             rpd_limit=rpd_limit,
         )
 
@@ -253,6 +252,30 @@ class QuotaManager:
             stats_key,
             mapping={
                 "rate_limit_status": status,
+                "cooldown_until": str(retry_at),
+                "last_error": error[:240],
+            },
+        )
+        await self.redis.expire(stats_key, 172_800)
+        return retry_at
+
+    async def record_auth_error(
+        self,
+        provider: str,
+        *,
+        error: str = "API_KEY_INVALID",
+        cooldown_seconds: int = 300,
+        now_utc: datetime | None = None,
+    ) -> float:
+        ref = now_utc or datetime.now(timezone.utc)
+        day = current_pt_day_key(ref)
+        stats_key = f"quota:{provider}:stats:{day}"
+        retry_at = ref.timestamp() + max(60, int(cooldown_seconds))
+        await self.redis.hincrby(stats_key, "requests_err", 1)
+        await self.redis.hset(
+            stats_key,
+            mapping={
+                "rate_limit_status": "auth_error",
                 "cooldown_until": str(retry_at),
                 "last_error": error[:240],
             },

@@ -88,7 +88,7 @@ async def xadd_event(
     client: aioredis.Redis,
     stream_name: str,
     payload: dict[str, Any],
-    maxlen: int = 50_000,
+    maxlen: int = 5000,
 ) -> str:
     """Append a JSON-encoded event onto a Redis Stream."""
     message_id = await client.xadd(

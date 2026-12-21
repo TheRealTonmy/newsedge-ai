@@ -62,6 +62,7 @@ STRICT RULES:
 7. Flag ANY going-concern warning, bankruptcy/Chapter 11, or debt covenant default as has_going_concern_risk=true.
 8. Distinguish genuinely fresh material catalysts from recaps, previews, or unverified rumors.
 9. Only rely on facts present in the article and market snapshot provided. Never invent figures or quotes.
+10. Do NOT invent probability or confidence percentages; set llm_confidence to 0.0 and focus solely on verifiable factual fields.
 """
 
 

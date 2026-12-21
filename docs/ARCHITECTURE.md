@@ -62,14 +62,15 @@ No positive headline alone can ever trigger `BUY`. No confidence percentages are
 
 | Gate | Weight | Pass Criteria |
 | --- | --- | --- |
-| 1. Source Credibility | 18% | `credibility >= 0.75` and not `RUMOR_UNVERIFIED` |
-| 2. News Novelty | 17% | `novelty >= 0.70`, not recap, `FRESH_CATALYST` or `PARTIALLY_PRICED_IN` |
-| 3. Market Reaction & Anti-Chasing | 20% | Constructive move (`<= +18%` 30m, `<= +25%` day, `<= 3.0 ATR` from VWAP), no sell-the-news dump, and tape not delayed `>= 15m` during active sessions |
+| 1. Source Credibility | 18% | `credibility >= 0.75` (opinion outlets Tier-3 `0.55` excluded) and not `RUMOR_UNVERIFIED` |
+| 2. News Novelty | 17% | `novelty >= 0.50` (`>= 0.70` full), not recap/pundit/listicle, `FRESH_CATALYST` or unextended `PARTIALLY_PRICED_IN` |
+| 3. Market Reaction & Anti-Chasing | 20% | Live open/extended session (`market_session != "closed"`), intraday bars present, measurable positive reaction (`>= +0.25%` post-news/5m or `>= +0.40%` 30m), not overextended (`<= +18%` 30m, `<= +25%` day, `<= 3.0 ATR` from VWAP), no post-news sell-the-news dump (`<= -2.0%` on `RVOL >= 1.5`), and tape not delayed `>= 15m` |
 | 4. Volume Confirmation | 15% | `RVOL >= 1.5x` or `5m vol ratio >= 2.5x` |
 | 5. Liquidity & Spread | 15% | With L1 spread: price `>= $2`, 20d `$vol >= $5M`, spread `<= 0.75%` (regular) / `1.50%` (ext). Without L1 spread (free OHLCV): stricter price `>= $5` & 20d `$vol >= $20M` |
-| 6. Risk & Dilution Guard | 15% | No dilution/offering, regulatory probe/FDA CRL, going-concern warning, or bearish direction |
+| 6. Risk & 24h Conflict Guard | 15% | No dilution/offering, regulatory probe/FDA CRL, going-concern warning, bearish direction, or conflicting 24h same-ticker `BEARISH`/dilution/regulatory signal |
 
-- **`BUY`** requires: all 6 gates passed, `direction == BULLISH`, `ticker_role == primary`, `materiality >= 72`, `composite >= 75.0`.
+- **`BUY`** requires: all 6 gates passed, `direction == BULLISH`, `ticker_role == primary` (4+ ticker roundups downgraded to `mentioned`), `materiality >= 72`, `composite >= 75.0`.
+- **Dual Deterministic Scoring**: (1) 6-Gate Bullish/Neutral Composite (`18/17/20/15/15/15`); (2) Bearish Severity Score for verified `BEARISH` verdicts (`30% Credibility + 20% Novelty + 30% Materiality + 20% Max(Reaction, Volume)`, capped at `99.0`).
 - **`risk_level`** (`LOW` | `MODERATE` | `HIGH` | `EXTREME`) and **`time_horizon`** (`INTRADAY` | `SWING_1_5D` | `MULTI_WEEK` | `EVENT_DRIVEN`) are computed deterministically.
 
 ## 3. Database Schema (PostgreSQL 16 + Alembic `0003_signal_enrichment`)

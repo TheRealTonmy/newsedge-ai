@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -87,30 +88,55 @@ class IngestionOrchestrator:
         return self.primary_breaker
 
     async def poll_once(self) -> tuple[list[RawNewsEvent], dict[str, str]]:
-        """Poll all configured providers cleanly with per-provider circuit breakers."""
+        """Poll all configured providers concurrently with per-provider circuit breakers."""
         collected: list[RawNewsEvent] = []
         statuses: dict[str, str] = {}
         quota = QuotaManager(self.redis) if self.redis is not None else None
-        prior_failed = False
+
+        eligible: list[tuple[int, NewsProviderAdapter, ProviderCircuitBreaker]] = []
+        skipped: dict[int, tuple[str, str]] = {}
 
         for idx, adapter in enumerate(self.providers):
             name = adapter.provider_name
             breaker = self.breakers.setdefault(name, ProviderCircuitBreaker())
-
             if not adapter.is_configured:
-                statuses[name] = "unconfigured"
-                if idx == 0:
-                    prior_failed = True
-                continue
+                skipped[idx] = (name, "unconfigured")
+            elif not breaker.allow_request():
+                skipped[idx] = (name, "circuit_open")
+            else:
+                eligible.append((idx, adapter, breaker))
 
-            if not breaker.allow_request():
-                statuses[name] = "circuit_open"
-                if idx == 0:
-                    prior_failed = True
-                continue
-
+        async def _fetch_one(
+            idx: int,
+            adapter: NewsProviderAdapter,
+            breaker: ProviderCircuitBreaker,
+        ) -> tuple[int, NewsProviderAdapter, ProviderCircuitBreaker, list[RawNewsEvent], str | None, Exception | None]:
+            name = adapter.provider_name
             try:
                 events, next_cursor = await adapter.fetch_latest(self.cursors.get(name))
+                return idx, adapter, breaker, events, next_cursor, None
+            except Exception as exc:
+                return idx, adapter, breaker, [], None, exc
+
+        fetched = (
+            await asyncio.gather(*(_fetch_one(i, a, b) for i, a, b in eligible))
+            if eligible
+            else []
+        )
+        fetched_by_idx = {row[0]: row for row in fetched}
+
+        prior_failed = False
+        for idx, adapter in enumerate(self.providers):
+            if idx in skipped:
+                name, skip_status = skipped[idx]
+                statuses[name] = skip_status
+                if idx == 0:
+                    prior_failed = True
+                continue
+
+            _, adapter, breaker, events, next_cursor, err = fetched_by_idx[idx]
+            name = adapter.provider_name
+            if err is None:
                 self.cursors[name] = next_cursor
                 breaker.record_success()
                 collected.extend(events)
@@ -120,17 +146,17 @@ class IngestionOrchestrator:
                     await quota.record_provider_event(
                         f"news:{name}", ok=True, items_fetched=len(events)
                     )
-            except Exception as exc:
+            else:
                 breaker.record_failure()
                 if idx == 0:
                     prior_failed = True
                 statuses[name] = f"error:{breaker.state}"
                 logger.warning(
-                    "News provider %s failed (%s). Circuit=%s", name, exc, breaker.state
+                    "News provider %s failed (%s). Circuit=%s", name, err, breaker.state
                 )
                 if quota is not None:
                     await quota.record_provider_event(
-                        f"news:{name}", ok=False, error=str(exc)
+                        f"news:{name}", ok=False, error=str(err)
                     )
 
         return collected, statuses

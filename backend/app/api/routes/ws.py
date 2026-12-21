@@ -9,9 +9,12 @@ from typing import Any
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
 from app.core.redis import PUBSUB_REALTIME_EVENTS, get_redis_client
+from app.core.security import verify_ws_optional_token
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["websocket"])
+
+_MAX_INBOUND_WS_BYTES = 4096
 
 
 def _matches_subscription(envelope: dict[str, Any], sub: dict[str, Any]) -> bool:
@@ -30,7 +33,7 @@ def _matches_subscription(envelope: dict[str, Any], sub: dict[str, Any]) -> bool
                 return False
         elif event_type == "news.created":
             news_syms = {str(t.get("symbol", "")).upper() for t in (data.get("tickers") or [])}
-            if news_syms and not (news_syms & tickers_filter):
+            if not (news_syms & tickers_filter):
                 return False
 
     types_filter: set[str] = sub.get("signal_types", set())
@@ -44,6 +47,13 @@ def _matches_subscription(envelope: dict[str, Any], sub: dict[str, Any]) -> bool
 @router.websocket("/ws/v1/stream")
 async def realtime_stream(websocket: WebSocket) -> None:
     """Real-time WebSocket stream fanned out from Redis Pub/Sub."""
+    if not verify_ws_optional_token(
+        websocket.headers.get("authorization"),
+        websocket.query_params.get("token"),
+    ):
+        await websocket.close(code=1008)
+        return
+
     await websocket.accept()
     redis = get_redis_client()
     pubsub = redis.pubsub()
@@ -68,6 +78,8 @@ async def realtime_stream(websocket: WebSocket) -> None:
     async def reader() -> None:
         while True:
             raw = await websocket.receive_text()
+            if len(raw) > _MAX_INBOUND_WS_BYTES:
+                continue
             try:
                 msg = json.loads(raw)
             except json.JSONDecodeError:

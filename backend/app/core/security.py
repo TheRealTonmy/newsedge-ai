@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hmac
 import logging
 import time
 from typing import Optional
@@ -67,19 +68,40 @@ class RedisRateLimitMiddleware(BaseHTTPMiddleware):
         return await call_next(request)
 
 
+def _safe_eq(a: str, b: str) -> bool:
+    """Constant-time compare that never raises on non-ASCII input."""
+    return hmac.compare_digest(a.encode("utf-8"), b.encode("utf-8"))
+
+
 async def verify_optional_bearer_token(
     authorization: Optional[str] = Header(default=None),
 ) -> None:
-    """Enforce Bearer token if API_AUTH_TOKEN is configured."""
+    """Enforce Bearer token if API_AUTH_TOKEN is configured (constant-time comparison)."""
     settings = get_settings()
     if not settings.api_auth_token:
         return
     expected = f"Bearer {settings.api_auth_token}"
-    if authorization != expected:
+    if not authorization or not _safe_eq(authorization, expected):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid or missing Bearer token.",
         )
+
+
+def verify_ws_optional_token(
+    authorization: Optional[str],
+    query_token: Optional[str],
+) -> bool:
+    """Validate optional API_AUTH_TOKEN for WebSocket via Authorization header or ?token=."""
+    settings = get_settings()
+    if not settings.api_auth_token:
+        return True
+    expected_header = f"Bearer {settings.api_auth_token}"
+    if authorization and _safe_eq(authorization, expected_header):
+        return True
+    if query_token and _safe_eq(query_token, settings.api_auth_token):
+        return True
+    return False
 
 
 def validate_device_id(device_id: Optional[str]) -> str:

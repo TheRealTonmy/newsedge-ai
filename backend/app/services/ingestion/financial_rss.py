@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 
 import httpx
@@ -80,21 +81,28 @@ class FinancialRssAdapter(NewsProviderAdapter):
         async with httpx.AsyncClient(
             timeout=15.0, transport=self.transport, follow_redirects=True
         ) as client:
-            for source_name, url, importance in feeds:
+            async def _fetch_feed(
+                source_name: str, url: str, importance: int
+            ) -> list[RawNewsEvent]:
                 try:
                     resp = await client.get(
                         url, headers={"User-Agent": _STD_UA, "Accept": "*/*"}
                     )
                     resp.raise_for_status()
-                    events.extend(
-                        parse_rss_items(
-                            resp.text,
-                            provider="financial_rss",
-                            source_name=source_name,
-                            default_importance=importance,
-                        )
+                    return parse_rss_items(
+                        resp.text,
+                        provider="financial_rss",
+                        source_name=source_name,
+                        default_importance=importance,
                     )
                 except Exception as exc:
                     logger.warning("Financial RSS %s failed: %s", source_name, exc)
+                    return []
+
+            batches = await asyncio.gather(
+                *(_fetch_feed(s, u, imp) for s, u, imp in feeds)
+            )
+            for batch in batches:
+                events.extend(batch)
 
         return events, cursor

@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
+import time
 from typing import Any
 
 import redis.asyncio as aioredis
@@ -28,6 +29,20 @@ _MATERIAL_SEC_RE = re.compile(
     r"\bItem (1\.01|1\.02|1\.03|2\.01|2\.02|2\.03|2\.04|2\.05|2\.06|3\.01|3\.02|4\.01|4\.02|5\.02|7\.01|8\.01)\b",
     re.IGNORECASE,
 )
+_AUTH_ERROR_MARKERS = (
+    "API_KEY_INVALID",
+    "INVALID_API_KEY",
+    "API KEY NOT VALID",
+    "PERMISSION_DENIED",
+    "UNAUTHENTICATED",
+    "401",
+    "403",
+)
+
+
+def _is_upstream_auth_error(exc: Exception) -> bool:
+    upper = str(exc).upper()
+    return any(marker in upper for marker in _AUTH_ERROR_MARKERS)
 
 
 def build_ai_provider(settings: Settings) -> BaseAIProvider:
@@ -245,6 +260,24 @@ class CatalystAnalyzer:
                     retry_at_epoch=retry_at,
                 ) from exc
             except Exception as exc:
+                if _is_upstream_auth_error(exc):
+                    if quota is not None:
+                        retry_at = await quota.record_auth_error(
+                            self.provider.provider_id,
+                            error=str(exc),
+                            cooldown_seconds=300,
+                        )
+                    else:
+                        retry_at = time.time() + 300.0
+                    logger.warning(
+                        "Upstream auth error for AI provider '%s'; entering 300s cooldown: %s",
+                        self.provider.provider_id,
+                        exc,
+                    )
+                    raise AIQuotaDeferredError(
+                        reason="auth_error",
+                        retry_at_epoch=retry_at,
+                    ) from exc
                 if quota is not None:
                     await quota.record_provider_event(
                         self.provider.provider_id, ok=False, error=str(exc)
