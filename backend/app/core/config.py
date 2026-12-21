@@ -1,26 +1,143 @@
 from __future__ import annotations
 
 from functools import lru_cache
-from typing import Optional
+import re
+from typing import Any, Optional
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Verified Google AI Studio Free-Tier Flash model limits (Dec 2026).
-# NOTE: gemini-2.5-flash and gemini-3.7-flash are deprecated.
+# NOTE: gemini-2.5-flash, gemini-3.5-flash, gemini-2.5-pro, and gemini-3.7-flash are deprecated.
 GEMINI_FREE_TIER_LIMITS: dict[str, dict[str, int]] = {
     "gemini-3.5-flash-lite": {"rpm": 15, "tpm": 250_000, "rpd": 500},
     "gemini-3.1-flash-lite": {"rpm": 15, "tpm": 250_000, "rpd": 500},
+    "gemini-3.6-flash": {"rpm": 10, "tpm": 250_000, "rpd": 250},
     "gemini-3.8-flash": {"rpm": 5, "tpm": 250_000, "rpd": 20},
+    "gemini-4-hydrogen": {"rpm": 10, "tpm": 250_000, "rpd": 250},
 }
+
+DEPRECATED_GEMINI_MODEL_MAP: dict[str, str] = {
+    "gemini-2.5-flash": "gemini-3.5-flash-lite",
+    "gemini-3.5-flash": "gemini-3.6-flash",
+    "gemini-2.5-pro": "gemini-3.8-flash",
+    "gemini-3.7-flash": "gemini-3.8-flash",
+}
+
+FREE_TIER_MODEL_FALLBACK_ORDER: tuple[str, ...] = (
+    "gemini-3.5-flash-lite",
+    "gemini-3.6-flash",
+    "gemini-3.8-flash",
+    "gemini-4-hydrogen",
+    "gemini-3.1-flash-lite",
+)
+
+_TOKEN_PREFIX_RE = re.compile(
+    r"^(?:Bearer\s+|(?:GEMINI|MASSIVE|FINNHUB|BENZINGA)_API_KEY\s*=\s*)",
+    re.IGNORECASE,
+)
+
+
+def sanitize_api_token(raw: str | None) -> str | None:
+    """Clean whitespace, surrounding quotes, accidental prefixes, and duplicated paste tokens."""
+    if raw is None:
+        return None
+    cleaned = raw.strip()
+    if not cleaned:
+        return None
+
+    # Strip matching surrounding single or double quotes
+    while len(cleaned) >= 2 and cleaned[0] == cleaned[-1] and cleaned[0] in ("'", '"'):
+        cleaned = cleaned[1:-1].strip()
+
+    # Strip accidental "Bearer " or "ENV_VAR=" prefixes
+    cleaned = _TOKEN_PREFIX_RE.sub("", cleaned).strip()
+    while len(cleaned) >= 2 and cleaned[0] == cleaned[-1] and cleaned[0] in ("'", '"'):
+        cleaned = cleaned[1:-1].strip()
+
+    if not cleaned:
+        return None
+
+    # Collapse accidental duplicated pastes like "<token> <token>"
+    parts = cleaned.split()
+    if len(parts) >= 2 and len(set(parts)) == 1:
+        return parts[0]
+
+    return cleaned
+
+
+def diagnose_gemini_key_shape(raw_or_clean: str | None) -> dict[str, Any]:
+    """Return strictly non-secret structural metadata about GEMINI_API_KEY."""
+    cleaned = sanitize_api_token(raw_or_clean)
+    if not cleaned:
+        return {
+            "configured": False,
+            "matches_aiza_format": False,
+            "length": 0,
+            "hint": (
+                "GEMINI_API_KEY is not set. Create a free 39-character AIza... API key "
+                "at https://aistudio.google.com/apikey."
+            ),
+        }
+    matches = len(cleaned) == 39 and cleaned.startswith("AIza")
+    if matches:
+        hint = "Key matches standard 39-character Google AI Studio (AIza...) format."
+    else:
+        hint = (
+            f"Key length is {len(cleaned)} and does not match Google AI Studio's "
+            "39-character AIza... format. Generate a raw API key at "
+            "https://aistudio.google.com/apikey."
+        )
+    return {
+        "configured": True,
+        "matches_aiza_format": matches,
+        "length": len(cleaned),
+        "hint": hint,
+    }
+
+
+def scrub_secrets(text: str, settings: "Settings | None" = None) -> str:
+    """Redact any configured raw or cleaned API keys/tokens (>= 6 chars) from log or error text."""
+    if not text:
+        return text
+    cfg = settings if settings is not None else get_settings()
+    candidates: set[str] = set()
+    raw_fields = (
+        cfg.gemini_api_key,
+        cfg.clean_gemini_api_key,
+        cfg.massive_api_key,
+        cfg.clean_massive_api_key,
+        cfg.finnhub_api_key,
+        cfg.clean_finnhub_api_key,
+        cfg.benzinga_api_key,
+        cfg.openai_api_key,
+        cfg.api_auth_token,
+        cfg.expo_access_token,
+        cfg.discord_webhook_url,
+    )
+    for val in raw_fields:
+        if not val:
+            continue
+        stripped = val.strip()
+        if len(stripped) >= 6:
+            candidates.add(stripped)
+        for part in stripped.split():
+            if len(part) >= 6:
+                candidates.add(part)
+
+    redacted = text
+    for secret in sorted(candidates, key=len, reverse=True):
+        if secret in redacted:
+            redacted = redacted.replace(secret, "<REDACTED>")
+    return redacted
 
 
 class Settings(BaseSettings):
-    """Typed runtime configuration — Free-First Architecture.
+    """Typed runtime configuration — Free-First Google Gemini Architecture.
 
     Required for live AI analysis: GEMINI_API_KEY (Google AI Studio Free Tier).
     Optional (never required for startup): BENZINGA_API_KEY, FINNHUB_API_KEY,
-    MASSIVE_API_KEY, OPENAI_API_KEY.
+    MASSIVE_API_KEY. OpenAI is permanently disabled (Gemini-only architecture).
     """
 
     model_config = SettingsConfigDict(
@@ -47,8 +164,8 @@ class Settings(BaseSettings):
     )
     redis_url: str = "redis://127.0.0.1:6379/0"
 
-    # Primary AI Provider — Google Gemini Free Tier
-    ai_provider: str = "gemini"  # "gemini" (default free-tier) | "openai" (optional plugin)
+    # Primary AI Provider — Google Gemini Free Tier ONLY
+    ai_provider: str = "gemini"
     gemini_api_key: Optional[str] = None
     gemini_model: str = "gemini-3.5-flash-lite"
     gemini_timeout_seconds: float = 25.0
@@ -58,7 +175,7 @@ class Settings(BaseSettings):
     gemini_rpd_limit: Optional[int] = None
     ai_cache_ttl_seconds: int = 86_400
 
-    # Optional Secondary AI Provider (NEVER auto-switched from Gemini)
+    # Legacy inert fields (OpenAI permanently disabled — Gemini only)
     openai_api_key: Optional[str] = None
     openai_model: str = "gpt-4o"
     openai_timeout_seconds: float = 20.0
@@ -104,37 +221,55 @@ class Settings(BaseSettings):
     discord_webhook_url: Optional[str] = None
 
     @property
+    def clean_gemini_api_key(self) -> Optional[str]:
+        return sanitize_api_token(self.gemini_api_key)
+
+    @property
+    def clean_massive_api_key(self) -> Optional[str]:
+        return sanitize_api_token(self.massive_api_key)
+
+    @property
+    def clean_finnhub_api_key(self) -> Optional[str]:
+        return sanitize_api_token(self.finnhub_api_key)
+
+    @property
+    def resolved_gemini_model(self) -> str:
+        raw = (self.gemini_model or "gemini-3.5-flash-lite").strip()
+        return DEPRECATED_GEMINI_MODEL_MAP.get(raw.lower(), raw)
+
+    @property
     def gemini_configured(self) -> bool:
-        return bool(self.gemini_api_key and self.gemini_api_key.strip())
+        return bool(self.clean_gemini_api_key)
 
     @property
     def openai_configured(self) -> bool:
-        return bool(self.openai_api_key and self.openai_api_key.strip())
+        # NEWSEDGE AI is locked to Google Gemini only; OpenAI is permanently disabled.
+        return False
 
     @property
     def benzinga_configured(self) -> bool:
-        return bool(self.benzinga_api_key and self.benzinga_api_key.strip())
+        return bool(sanitize_api_token(self.benzinga_api_key))
 
     @property
     def finnhub_configured(self) -> bool:
-        return bool(self.finnhub_api_key and self.finnhub_api_key.strip())
+        return bool(self.clean_finnhub_api_key)
 
     @property
     def massive_configured(self) -> bool:
-        return bool(self.massive_api_key and self.massive_api_key.strip())
+        return bool(self.clean_massive_api_key)
 
     @property
     def effective_gemini_rpm(self) -> int:
         if self.gemini_rpm_limit is not None and self.gemini_rpm_limit > 0:
             return self.gemini_rpm_limit
-        defaults = GEMINI_FREE_TIER_LIMITS.get(self.gemini_model, {})
+        defaults = GEMINI_FREE_TIER_LIMITS.get(self.resolved_gemini_model, {})
         return defaults.get("rpm", 5)
 
     @property
     def effective_gemini_rpd(self) -> int:
         if self.gemini_rpd_limit is not None and self.gemini_rpd_limit > 0:
             return self.gemini_rpd_limit
-        defaults = GEMINI_FREE_TIER_LIMITS.get(self.gemini_model, {})
+        defaults = GEMINI_FREE_TIER_LIMITS.get(self.resolved_gemini_model, {})
         return defaults.get("rpd", 20)
 
     @property

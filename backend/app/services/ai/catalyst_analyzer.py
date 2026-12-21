@@ -8,7 +8,7 @@ from typing import Any
 
 import redis.asyncio as aioredis
 
-from app.core.config import Settings
+from app.core.config import Settings, scrub_secrets
 from app.schemas.market import MarketSnapshotData
 from app.schemas.signal import CatalystExtraction
 from app.services.ai.base import (
@@ -19,7 +19,6 @@ from app.services.ai.base import (
     BaseAIProvider,
 )
 from app.services.ai.gemini_provider import GeminiAIProvider
-from app.services.ai.openai_provider import OptionalOpenAIProvider
 from app.services.quota.quota_manager import QuotaManager
 
 logger = logging.getLogger(__name__)
@@ -46,10 +45,13 @@ def _is_upstream_auth_error(exc: Exception) -> bool:
 
 
 def build_ai_provider(settings: Settings) -> BaseAIProvider:
-    """Factory selecting configured AI provider. Defaults strictly to Gemini free tier."""
+    """Factory locked strictly to Google Gemini Free Tier (OpenAI disabled)."""
     choice = (settings.ai_provider or "gemini").strip().lower()
-    if choice == "openai":
-        return OptionalOpenAIProvider(settings)
+    if choice != "gemini":
+        logger.warning(
+            "AI_PROVIDER='%s' ignored: NEWSEDGE AI is locked to Google Gemini only (OpenAI disabled).",
+            choice,
+        )
     return GeminiAIProvider(settings)
 
 
@@ -247,11 +249,12 @@ class CatalystAnalyzer:
             try:
                 chunk_out = await self.provider.analyze_batch(chunk)
             except AIQuotaExhaustedError as exc:
+                safe_err = scrub_secrets(str(exc), self.settings)
                 if quota is not None:
                     retry_at = await quota.record_upstream_429(
                         self.provider.provider_id,
                         is_daily_exhausted=exc.is_daily_exhausted,
-                        error=str(exc),
+                        error=safe_err,
                     )
                 else:
                     retry_at = 0.0
@@ -260,11 +263,12 @@ class CatalystAnalyzer:
                     retry_at_epoch=retry_at,
                 ) from exc
             except Exception as exc:
+                safe_err = scrub_secrets(str(exc), self.settings)
                 if _is_upstream_auth_error(exc):
                     if quota is not None:
                         retry_at = await quota.record_auth_error(
                             self.provider.provider_id,
-                            error=str(exc),
+                            error=safe_err,
                             cooldown_seconds=300,
                         )
                     else:
@@ -272,7 +276,7 @@ class CatalystAnalyzer:
                     logger.warning(
                         "Upstream auth error for AI provider '%s'; entering 300s cooldown: %s",
                         self.provider.provider_id,
-                        exc,
+                        safe_err,
                     )
                     raise AIQuotaDeferredError(
                         reason="auth_error",
@@ -280,7 +284,7 @@ class CatalystAnalyzer:
                     ) from exc
                 if quota is not None:
                     await quota.record_provider_event(
-                        self.provider.provider_id, ok=False, error=str(exc)
+                        self.provider.provider_id, ok=False, error=safe_err
                     )
                 raise
 

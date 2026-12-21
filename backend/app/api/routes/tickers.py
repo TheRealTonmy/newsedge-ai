@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -9,12 +10,16 @@ from sqlalchemy.orm import selectinload
 
 from app.api.routes.news import serialize_article
 from app.api.routes.signals import serialize_signal
+from app.core.config import get_settings
 from app.core.database import get_db_session
+from app.core.redis import get_redis_client
 from app.models.market import MarketSnapshot, Ticker
 from app.models.news import ArticleTicker, NewsArticle
 from app.models.signal import TradingSignal
 from app.schemas.market import TickerOut
+from app.services.market.router import MarketDataRouter
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/tickers", tags=["tickers"])
 
 
@@ -151,6 +156,39 @@ async def ticker_overview(
             "is_synthetic": snap.is_synthetic,
             "data_source_label": snap.data_source_label,
         }
+    elif sym != "SYNP":
+        try:
+            live_snap = await MarketDataRouter(get_settings()).fetch_ticker_snapshot(
+                sym, redis=get_redis_client()
+            )
+            if live_snap is not None:
+                snapshot_out = {
+                    "symbol": live_snap.symbol,
+                    "provider": live_snap.provider,
+                    "captured_at": live_snap.captured_at.isoformat(),
+                    "market_session": live_snap.market_session,
+                    "last_price": live_snap.last_price,
+                    "prev_close": live_snap.prev_close,
+                    "vwap": live_snap.vwap,
+                    "atr_14": live_snap.atr_14,
+                    "bid_ask_spread_pct": live_snap.bid_ask_spread_pct,
+                    "rvol": live_snap.rvol,
+                    "day_change_pct": live_snap.day_change_pct,
+                    "avg_daily_dollar_volume_20d": live_snap.avg_daily_dollar_volume_20d,
+                    "data_freshness": live_snap.data_freshness,
+                    "delay_minutes": live_snap.delay_minutes,
+                    "as_of_timestamp": (
+                        live_snap.as_of_timestamp.isoformat()
+                        if live_snap.as_of_timestamp
+                        else None
+                    ),
+                    "served_from_cache": live_snap.served_from_cache,
+                    "cache_age_seconds": live_snap.cache_age_seconds,
+                    "is_synthetic": False,
+                    "data_source_label": None,
+                }
+        except Exception as exc:
+            logger.debug("On-demand market snapshot fetch failed for %s: %s", sym, exc)
 
     return {
         "ticker": TickerOut(

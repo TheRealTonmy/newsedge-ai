@@ -11,8 +11,12 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
   platforms: ['ios'],
   ios: {
     bundleIdentifier: 'ai.newsedge.ios',
+    buildNumber: '1',
     deploymentTarget: '26.0',
     supportsTablet: false,
+    entitlements: {
+      'aps-environment': process.env.APP_ENV === 'production' ? 'production' : 'development',
+    },
     infoPlist: {
       UIBackgroundModes: ['remote-notification'],
       NSUserNotificationsUsageDescription:
@@ -37,6 +41,6 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
   extra: {
     advisoryOnly: true,
     minIosVersion: '26.0',
-    defaultApiUrl: 'http://127.0.0.1:8000',
+    defaultApiUrl: process.env.EXPO_PUBLIC_API_URL || 'http://127.0.0.1:8000',
   },
 });

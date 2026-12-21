@@ -14,6 +14,8 @@ export default function RootLayout() {
   const router = useRouter();
 
   const apiBaseUrl = useNewsEdgeStore((s) => s.apiBaseUrl);
+  const apiAuthToken = useNewsEdgeStore((s) => s.apiAuthToken);
+  const hydrateAuthToken = useNewsEdgeStore((s) => s.hydrateAuthToken);
   const deviceId = useNewsEdgeStore((s) => s.deviceId);
   const includeSynthetic = useNewsEdgeStore((s) => s.includeSynthetic);
   const setHealth = useNewsEdgeStore((s) => s.setHealth);
@@ -26,6 +28,10 @@ export default function RootLayout() {
   const setLastLatencyMs = useNewsEdgeStore((s) => s.setLastLatencyMs);
 
   const wsRef = useRef<NewsEdgeWsClient | null>(null);
+
+  useEffect(() => {
+    hydrateAuthToken();
+  }, [hydrateAuthToken]);
 
   useEffect(() => {
     let active = true;
@@ -65,7 +71,8 @@ export default function RootLayout() {
           }
         },
         onNews: (article) => upsertNews(article),
-      }
+      },
+      () => useNewsEdgeStore.getState().apiAuthToken
     );
     wsRef.current = wsClient;
     wsClient.connect();
@@ -75,7 +82,7 @@ export default function RootLayout() {
       wsClient.disconnect();
       wsRef.current = null;
     };
-  }, [apiBaseUrl, deviceId, includeSynthetic, setHealth, setLastLatencyMs, setNews, setSignals, setWatchlist, setWsStatus, upsertNews, upsertSignal]);
+  }, [apiAuthToken, apiBaseUrl, deviceId, includeSynthetic, setHealth, setLastLatencyMs, setNews, setSignals, setWatchlist, setWsStatus, upsertNews, upsertSignal]);
 
   useEffect(() => {
     const sub = Notifications.addNotificationResponseReceivedListener((response) => {

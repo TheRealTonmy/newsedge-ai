@@ -1,5 +1,6 @@
 import React from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { Linking, Pressable, StyleSheet, Text, View } from 'react-native';
+import { useRouter } from 'expo-router';
 import { NewsArticle } from '@/types/api';
 import { useAppTheme } from '@/theme/useAppTheme';
 import { LiquidGlassSurface } from '@/components/glass/LiquidGlassSurface';
@@ -9,19 +10,86 @@ interface NewsCardProps {
   article: NewsArticle;
 }
 
+function formatPublishedTimestamp(iso: string): string {
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) return '';
+  const diffSec = Math.max(0, Math.floor((Date.now() - parsed.getTime()) / 1000));
+  let relative: string;
+  if (diffSec < 60) {
+    relative = 'just now';
+  } else if (diffSec < 3600) {
+    relative = `${Math.floor(diffSec / 60)}m ago`;
+  } else if (diffSec < 86400) {
+    relative = `${Math.floor(diffSec / 3600)}h ago`;
+  } else {
+    relative = `${Math.floor(diffSec / 86400)}d ago`;
+  }
+  const hh = String(parsed.getUTCHours()).padStart(2, '0');
+  const mm = String(parsed.getUTCMinutes()).padStart(2, '0');
+  return `${relative} • ${hh}:${mm} UTC`;
+}
+
+function isOpenableSourceUrl(url: string | null | undefined): url is string {
+  if (!url) return false;
+  const trimmed = url.trim();
+  if (!/^https?:\/\//i.test(trimmed)) return false;
+  if (trimmed.toLowerCase().includes('example.invalid')) return false;
+  return true;
+}
+
 export function NewsCard({ article }: NewsCardProps) {
   const palette = useAppTheme();
+  const router = useRouter();
+
+  const freshness =
+    article.news_freshness ??
+    (article.is_synthetic
+      ? 'synthetic'
+      : article.provider === 'financial_rss'
+        ? 'delayed'
+        : 'live');
+
+  const freshnessConfig =
+    freshness === 'live'
+      ? { label: 'LIVE WIRE', color: palette.buy, bg: palette.buyBg }
+      : freshness === 'delayed'
+        ? { label: 'DELAYED RSS', color: palette.watch, bg: palette.watchBg }
+        : { label: 'SYNTHETIC', color: palette.syntheticText, bg: palette.syntheticBg };
+
+  const publishedLabel = formatPublishedTimestamp(article.published_at);
+  const canOpenUrl = isOpenableSourceUrl(article.url);
+
   return (
     <LiquidGlassSurface style={styles.card}>
       {article.is_synthetic && <SyntheticBanner label={article.data_source_label} />}
 
       <View style={styles.headerRow}>
-        <Text style={[styles.source, { color: palette.accent }]}>
-          T{article.source_credibility_tier} • {article.source_name}
-        </Text>
-        <Text style={[styles.novelty, { color: palette.textSecondary }]}>
-          Novelty {Math.round(article.novelty_score * 100)}%
-        </Text>
+        <View style={styles.sourceCol}>
+          <Text style={[styles.source, { color: palette.accent }]} numberOfLines={1}>
+            T{article.source_credibility_tier} • {article.source_name}
+            {article.author ? ` • ${article.author}` : ''}
+          </Text>
+          {publishedLabel ? (
+            <Text style={[styles.timestamp, { color: palette.textTertiary }]}>
+              {publishedLabel}
+            </Text>
+          ) : null}
+        </View>
+        <View style={styles.headerRight}>
+          <View
+            style={[
+              styles.freshBadge,
+              { backgroundColor: freshnessConfig.bg, borderColor: freshnessConfig.color },
+            ]}
+          >
+            <Text style={[styles.freshText, { color: freshnessConfig.color }]}>
+              {freshnessConfig.label}
+            </Text>
+          </View>
+          <Text style={[styles.novelty, { color: palette.textSecondary }]}>
+            Novelty {Math.round(article.novelty_score * 100)}%
+          </Text>
+        </View>
       </View>
 
       <Text style={[styles.headline, { color: palette.textPrimary }]}>{article.headline}</Text>
@@ -33,8 +101,11 @@ export function NewsCard({ article }: NewsCardProps) {
 
       <View style={styles.chipRow}>
         {article.tickers.slice(0, 4).map((t) => (
-          <View
+          <Pressable
             key={t.symbol}
+            onPress={() => router.push(`/ticker/${t.symbol}`)}
+            accessibilityRole="button"
+            accessibilityLabel={`Open ticker ${t.symbol}`}
             style={[
               styles.chip,
               {
@@ -44,7 +115,7 @@ export function NewsCard({ article }: NewsCardProps) {
             ]}
           >
             <Text style={[styles.chipText, { color: palette.textPrimary }]}>${t.symbol}</Text>
-          </View>
+          </Pressable>
         ))}
         {article.cluster_article_count > 1 && (
           <Text style={[styles.clusterMeta, { color: palette.textTertiary }]}>
@@ -53,6 +124,22 @@ export function NewsCard({ article }: NewsCardProps) {
         )}
         {article.is_recap && (
           <Text style={[styles.recapTag, { color: palette.watch }]}>RECAP</Text>
+        )}
+        {canOpenUrl && (
+          <Pressable
+            onPress={() => Linking.openURL(article.url!).catch(() => undefined)}
+            accessibilityRole="link"
+            accessibilityLabel="Open original news source"
+            style={[
+              styles.sourceBtn,
+              {
+                backgroundColor: palette.surfaceElevated,
+                borderColor: palette.surfaceBorder,
+              },
+            ]}
+          >
+            <Text style={[styles.sourceBtnText, { color: palette.accent }]}>Source ↗</Text>
+          </Pressable>
         )}
       </View>
     </LiquidGlassSurface>
@@ -67,12 +154,38 @@ const styles = StyleSheet.create({
   headerRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
+    alignItems: 'flex-start',
+    gap: 8,
     marginBottom: 6,
+  },
+  sourceCol: {
+    flex: 1,
   },
   source: {
     fontSize: 11,
     fontWeight: '700',
     letterSpacing: 0.3,
+  },
+  timestamp: {
+    fontSize: 10,
+    fontWeight: '500',
+    marginTop: 2,
+    fontVariant: ['tabular-nums'],
+  },
+  headerRight: {
+    alignItems: 'flex-end',
+    gap: 3,
+  },
+  freshBadge: {
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 6,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  freshText: {
+    fontSize: 9,
+    fontWeight: '800',
+    letterSpacing: 0.4,
   },
   novelty: {
     fontSize: 11,
@@ -116,6 +229,16 @@ const styles = StyleSheet.create({
     fontSize: 10,
     fontWeight: '800',
     letterSpacing: 0.5,
+  },
+  sourceBtn: {
     marginLeft: 'auto',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 8,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  sourceBtnText: {
+    fontSize: 11,
+    fontWeight: '700',
   },
 });

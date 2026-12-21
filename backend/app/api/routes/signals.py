@@ -10,6 +10,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.core.config import get_settings
 from app.core.database import get_db_session
 from app.models.market import MarketSnapshot, Ticker
 from app.models.notification import WatchlistItem
@@ -167,6 +168,9 @@ async def signal_performance(
     RULE 3: Never invents win rates or returns. Signals without a recorded entry price or
     without a subsequent real MarketSnapshot (>= min_maturity_minutes later) remain pending.
     """
+    if get_settings().is_production:
+        include_synthetic = False
+
     sig_cond = [] if include_synthetic else [TradingSignal.is_synthetic.is_(False)]
     signals = (
         await session.execute(
@@ -296,9 +300,10 @@ async def signal_performance(
         )
 
     methodology_note = (
-        "Realized performance is computed strictly from recorded signal-time entry prices "
-        f"versus subsequent market snapshots captured >= {min_maturity_minutes}m later. "
-        "Unmatured signals remain pending. NEWSEDGE AI never invents win rates or backtest returns."
+        "Advisory observational tracking only — NOT a historical trading backtest and makes zero "
+        "profitability claims. Live performance excludes all synthetic events by default; outcomes "
+        "are computed strictly from recorded signal-time entry prices versus subsequent market "
+        f"snapshots captured >= {min_maturity_minutes}m later."
     )
     return SignalPerformanceResponse(
         include_synthetic=include_synthetic,

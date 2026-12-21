@@ -10,13 +10,24 @@ from sqlalchemy.orm import selectinload
 
 from app.core.database import get_db_session
 from app.models.news import ArticleTicker, NewsArticle, StoryCluster
-from app.schemas.news import NewsArticleOut, NewsListResponse, TickerLinkOut
+from app.schemas.news import (
+    NewsArticleOut,
+    NewsListResponse,
+    TickerLinkOut,
+    classify_news_freshness,
+)
 
 router = APIRouter(prefix="/news", tags=["news"])
 
 
 def serialize_article(art: NewsArticle) -> NewsArticleOut:
     cluster_count = art.story_cluster.article_count if art.story_cluster else 1
+    news_freshness, lag_seconds = classify_news_freshness(
+        provider=art.provider,
+        published_at=art.published_at,
+        ingested_at=art.ingested_at,
+        is_synthetic=art.is_synthetic,
+    )
     return NewsArticleOut(
         id=str(art.id),
         provider=art.provider,
@@ -30,6 +41,8 @@ def serialize_article(art: NewsArticle) -> NewsArticleOut:
         source_credibility_score=art.source_credibility_score,
         published_at=art.published_at,
         ingested_at=art.ingested_at,
+        news_freshness=news_freshness,
+        ingestion_lag_seconds=lag_seconds,
         story_cluster_id=str(art.story_cluster_id) if art.story_cluster_id else None,
         cluster_article_count=cluster_count,
         novelty_score=art.novelty_score,

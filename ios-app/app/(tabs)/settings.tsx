@@ -23,6 +23,8 @@ export default function SettingsScreen() {
   const palette = useAppTheme();
   const apiBaseUrl = useNewsEdgeStore((s) => s.apiBaseUrl);
   const setApiBaseUrl = useNewsEdgeStore((s) => s.setApiBaseUrl);
+  const apiAuthToken = useNewsEdgeStore((s) => s.apiAuthToken);
+  const setApiAuthToken = useNewsEdgeStore((s) => s.setApiAuthToken);
   const themeOverride = useNewsEdgeStore((s) => s.themeOverride);
   const setThemeOverride = useNewsEdgeStore((s) => s.setThemeOverride);
   const includeSynthetic = useNewsEdgeStore((s) => s.includeSynthetic);
@@ -33,14 +35,21 @@ export default function SettingsScreen() {
   const setNews = useNewsEdgeStore((s) => s.setNews);
 
   const [urlDraft, setUrlDraft] = useState(apiBaseUrl);
+  const [tokenDraft, setTokenDraft] = useState(apiAuthToken);
   const [dashboard, setDashboard] = useState<MonitoringDashboard | null>(null);
   const [replayMsg, setReplayMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const refreshMonitoring = useCallback(async (targetUrl?: string) => {
+  useEffect(() => {
+    setTokenDraft(apiAuthToken);
+  }, [apiAuthToken]);
+
+  const refreshMonitoring = useCallback(async (targetUrl?: string, targetToken?: string) => {
     const base = (targetUrl ?? urlDraft).trim();
+    const tok = (targetToken ?? tokenDraft).trim();
     setBusy(true);
     try {
+      setApiAuthToken(tok);
       setApiBaseUrl(base);
       const [h, dash] = await Promise.all([
         apiClient.getHealth(base),
@@ -53,10 +62,10 @@ export default function SettingsScreen() {
     } finally {
       setBusy(false);
     }
-  }, [setApiBaseUrl, setHealth, urlDraft]);
+  }, [setApiAuthToken, setApiBaseUrl, setHealth, tokenDraft, urlDraft]);
 
   useEffect(() => {
-    refreshMonitoring(apiBaseUrl);
+    refreshMonitoring(apiBaseUrl, apiAuthToken);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -100,7 +109,7 @@ export default function SettingsScreen() {
             <View style={styles.pillGrid}>
               <StatusPill
                 label={`${ai.provider_id.toUpperCase()} • ${ai.model}`}
-                ok={ai.configured}
+                ok={ai.configured && ai.status !== 'invalid_api_key'}
                 muted={!ai.configured}
               />
               <StatusPill
@@ -112,6 +121,11 @@ export default function SettingsScreen() {
                 ok={ai.rate_limit_status === 'ok'}
               />
             </View>
+            {ai.status === 'invalid_api_key' && ai.key_diagnostic?.hint ? (
+              <Text style={[styles.diagHint, { color: palette.watch }]}>
+                Key Diagnostic: {ai.key_diagnostic.hint}
+              </Text>
+            ) : null}
             <View style={styles.metricsRow}>
               <MetricBox
                 label="RPD USED"
@@ -133,7 +147,7 @@ export default function SettingsScreen() {
               Cache Hits: {ai.cache_hits} • Batched Savings: {ai.batched_items} • Deterministic Bypasses: {ai.deterministic_bypasses} • 429s: {ai.requests_429}
             </Text>
             <Text style={[styles.meta, { color: palette.textTertiary }]}>
-              Daily quota resets: {new Date(ai.quota_resets_at).toLocaleString()} (No auto-switch to paid APIs)
+              Daily quota resets: {new Date(ai.quota_resets_at).toLocaleString()} (Gemini-only • No auto-switch to paid APIs)
             </Text>
           </>
         ) : (
@@ -203,7 +217,7 @@ export default function SettingsScreen() {
         </LiquidGlassSurface>
       )}
 
-      {/* Backend URL & Core Health */}
+      {/* Backend URL, Optional Bearer Auth & Core Health */}
       <LiquidGlassSurface style={styles.card}>
         <Text style={[styles.cardTitle, { color: palette.textPrimary }]}>
           Backend Endpoint & Core Health
@@ -211,6 +225,25 @@ export default function SettingsScreen() {
         <TextInput
           value={urlDraft}
           onChangeText={setUrlDraft}
+          placeholder="https://api.newsedge.example"
+          placeholderTextColor={palette.textTertiary}
+          autoCapitalize="none"
+          autoCorrect={false}
+          style={[
+            styles.input,
+            {
+              backgroundColor: palette.surfaceElevated,
+              borderColor: palette.surfaceBorder,
+              color: palette.textPrimary,
+            },
+          ]}
+        />
+        <TextInput
+          value={tokenDraft}
+          onChangeText={setTokenDraft}
+          placeholder="Optional API Bearer Token (leave blank if auth disabled)"
+          placeholderTextColor={palette.textTertiary}
+          secureTextEntry
           autoCapitalize="none"
           autoCorrect={false}
           style={[
@@ -363,6 +396,7 @@ const styles = StyleSheet.create({
   },
   btnText: { color: '#FFFFFF', fontSize: 14, fontWeight: '700' },
   pillGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 10 },
+  diagHint: { fontSize: 12, fontWeight: '600', lineHeight: 17, marginBottom: 10 },
   metricsRow: { flexDirection: 'row', gap: 8, marginBottom: 10 },
   metricBox: {
     flex: 1,

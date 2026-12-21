@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 
 import redis.asyncio as aioredis
 
-from app.core.config import Settings
+from app.core.config import Settings, scrub_secrets
 from app.schemas.market import MarketSnapshotData
 from app.services.market.base import BaseMarketDataProvider
 from app.services.market.cnbc_client import CnbcQuoteMarketProvider
@@ -73,7 +73,8 @@ class MarketDataRouter:
                 except Exception:
                     pass
 
-        # 2. Try configured providers in priority order
+        # 2. Try configured providers in priority order (prefer real-time over >=15m delayed during open sessions)
+        best_delayed: tuple[str, MarketSnapshotData] | None = None
         for provider in self.providers:
             if not provider.is_configured:
                 continue
@@ -83,6 +84,18 @@ class MarketDataRouter:
                     sym, redis=None, now_utc=ref_now, reference_time=reference_time
                 )
                 if snap is not None:
+                    if quota is not None:
+                        await quota.record_provider_event(
+                            f"market:{prov_id}", ok=True, items_fetched=1
+                        )
+                    is_heavily_delayed_open_session = (
+                        snap.market_session != "closed"
+                        and (snap.data_freshness == "delayed" or snap.delay_minutes >= 15)
+                    )
+                    if is_heavily_delayed_open_session:
+                        if best_delayed is None or snap.delay_minutes < best_delayed[1].delay_minutes:
+                            best_delayed = (prov_id, snap)
+                        continue
                     if redis is not None:
                         ttl = (
                             self.settings.massive_cache_ttl_seconds
@@ -90,21 +103,29 @@ class MarketDataRouter:
                             else self.settings.free_market_cache_ttl_seconds
                         )
                         await redis.set(cache_key, snap.model_dump_json(), ex=ttl)
-                    if quota is not None:
-                        await quota.record_provider_event(
-                            f"market:{prov_id}", ok=True, items_fetched=1
-                        )
                     return snap
             except Exception as exc:
+                safe_err = scrub_secrets(str(exc), self.settings)
                 logger.warning(
                     "Market provider %s failed for %s (%s); trying next fallback.",
                     prov_id,
                     sym,
-                    exc,
+                    safe_err,
                 )
                 if quota is not None:
                     await quota.record_provider_event(
-                        f"market:{prov_id}", ok=False, error=str(exc)
+                        f"market:{prov_id}", ok=False, error=safe_err
                     )
+
+        if best_delayed is not None:
+            chosen_prov, chosen_snap = best_delayed
+            if redis is not None:
+                ttl = (
+                    self.settings.massive_cache_ttl_seconds
+                    if chosen_prov == "massive"
+                    else self.settings.free_market_cache_ttl_seconds
+                )
+                await redis.set(cache_key, chosen_snap.model_dump_json(), ex=ttl)
+            return chosen_snap
 
         return None

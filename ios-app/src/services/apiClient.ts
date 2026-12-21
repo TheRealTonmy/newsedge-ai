@@ -12,6 +12,13 @@ import {
   WatchlistEntry,
 } from '@/types/api';
 
+let _apiAuthToken: string | null = null;
+
+export function setApiClientAuthToken(token: string | null | undefined): void {
+  const cleaned = (token || '').trim();
+  _apiAuthToken = cleaned || null;
+}
+
 function buildUrl(baseUrl: string, path: string, query?: Record<string, string | number | boolean | undefined>) {
   const cleanBase = baseUrl.replace(/\/+$/, '');
   const url = new URL(`${cleanBase}${path}`);
@@ -26,11 +33,15 @@ function buildUrl(baseUrl: string, path: string, query?: Record<string, string |
 }
 
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const authHeaders: Record<string, string> = _apiAuthToken
+    ? { Authorization: `Bearer ${_apiAuthToken}` }
+    : {};
   const response = await fetch(url, {
     ...init,
     headers: {
       Accept: 'application/json',
       'Content-Type': 'application/json',
+      ...authHeaders,
       ...(init?.headers || {}),
     },
   });

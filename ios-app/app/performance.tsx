@@ -35,7 +35,7 @@ export default function SignalPerformanceScreen() {
       setError(null);
       try {
         const res = await apiClient.getSignalPerformance(apiBaseUrl, {
-          includeSynthetic,
+          includeSynthetic: false,
           minMaturityMinutes: 5,
         });
         setPerf(res);
@@ -46,7 +46,7 @@ export default function SignalPerformanceScreen() {
         setRefreshing(false);
       }
     },
-    [apiBaseUrl, includeSynthetic]
+    [apiBaseUrl]
   );
 
   useEffect(() => {
@@ -74,7 +74,7 @@ export default function SignalPerformanceScreen() {
       }
     >
       {includeSynthetic && (
-        <SyntheticBanner label="INCLUDING [SYNTHETIC TEST DATA] IN PERFORMANCE AUDIT" />
+        <SyntheticBanner label="LIVE STATS ONLY — Synthetic test events are permanently excluded from performance statistics. Observational tracking is not a backtest and does not claim profitability." />
       )}
 
       {error ? (

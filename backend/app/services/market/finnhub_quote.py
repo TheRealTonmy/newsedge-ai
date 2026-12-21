@@ -47,7 +47,7 @@ class FinnhubMarketProvider(BaseMarketDataProvider):
             resp = await client.get(
                 url,
                 params={"symbol": sym},
-                headers={"X-Finnhub-Token": self.settings.finnhub_api_key or ""},
+                headers={"X-Finnhub-Token": self.settings.clean_finnhub_api_key or ""},
             )
             resp.raise_for_status()
             q = resp.json()

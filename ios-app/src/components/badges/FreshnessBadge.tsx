@@ -7,6 +7,7 @@ interface FreshnessBadgeProps {
   delayMinutes?: number;
   servedFromCache?: boolean;
   cacheAgeSeconds?: number;
+  provider?: string | null;
 }
 
 /** Clearly distinguishes REAL-TIME, DELAYED, CACHED, and UNAVAILABLE market data. */
@@ -15,6 +16,7 @@ export function FreshnessBadge({
   delayMinutes = 0,
   servedFromCache = false,
   cacheAgeSeconds = 0,
+  provider,
 }: FreshnessBadgeProps) {
   const palette = useAppTheme();
 
@@ -38,9 +40,14 @@ export function FreshnessBadge({
     bg = palette.buyBg;
   }
 
+  const providerTag = provider ? ` • ${provider.replace(/_/g, ' ').toUpperCase()}` : '';
+
   return (
     <View style={[styles.badge, { backgroundColor: bg, borderColor: color }]}>
-      <Text style={[styles.text, { color }]}>{label}</Text>
+      <Text style={[styles.text, { color }]}>
+        {label}
+        {providerTag}
+      </Text>
     </View>
   );
 }

@@ -34,7 +34,13 @@ from app.models.market import MarketSnapshot, Ticker
 from app.models.news import ArticleTicker, NewsArticle, StoryCluster
 from app.models.signal import CatalystAnalysis, TradingSignal
 from app.schemas.market import MarketSnapshotData
-from app.schemas.news import SYNTHETIC_DATA_LABEL, NewsArticleOut, RawNewsEvent, TickerLinkOut
+from app.schemas.news import (
+    SYNTHETIC_DATA_LABEL,
+    NewsArticleOut,
+    RawNewsEvent,
+    TickerLinkOut,
+    classify_news_freshness,
+)
 from app.schemas.signal import TradingSignalOut
 from app.services.ai.base import AIAnalysisInput, AIQuotaDeferredError
 from app.services.ai.catalyst_analyzer import CatalystAnalyzer
@@ -330,6 +336,12 @@ class StreamPipeline:
             if cluster_row:
                 cluster_count = cluster_row.article_count
 
+        news_freshness, lag_seconds = classify_news_freshness(
+            provider=article.provider,
+            published_at=article.published_at,
+            ingested_at=article.ingested_at,
+            is_synthetic=article.is_synthetic,
+        )
         article_out = NewsArticleOut(
             id=str(article.id),
             provider=article.provider,
@@ -343,6 +355,8 @@ class StreamPipeline:
             source_credibility_score=article.source_credibility_score,
             published_at=article.published_at,
             ingested_at=article.ingested_at,
+            news_freshness=news_freshness,
+            ingestion_lag_seconds=lag_seconds,
             story_cluster_id=str(article.story_cluster_id) if article.story_cluster_id else None,
             cluster_article_count=cluster_count,
             novelty_score=article.novelty_score,

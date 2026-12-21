@@ -86,7 +86,7 @@ class FinnhubAdapter(NewsProviderAdapter):
                 url,
                 params=params,
                 headers={
-                    "X-Finnhub-Token": self.settings.finnhub_api_key or "",
+                    "X-Finnhub-Token": self.settings.clean_finnhub_api_key or "",
                     "Accept": "application/json",
                 },
             )
@@ -129,7 +129,7 @@ class FinnhubAdapter(NewsProviderAdapter):
                     "from": start.isoformat(),
                     "to": today.isoformat(),
                 },
-                headers={"X-Finnhub-Token": self.settings.finnhub_api_key or ""},
+                headers={"X-Finnhub-Token": self.settings.clean_finnhub_api_key or ""},
             )
             response.raise_for_status()
             raw_items = response.json()
@@ -154,7 +154,7 @@ class FinnhubAdapter(NewsProviderAdapter):
             logger.info("Finnhub WebSocket skipped: FINNHUB_API_KEY not configured.")
             return
         backoff = 1.0
-        ws_url = f"{self.settings.finnhub_ws_url}?token={self.settings.finnhub_api_key}"
+        ws_url = f"{self.settings.finnhub_ws_url}?token={self.settings.clean_finnhub_api_key}"
         while not stop_event.is_set():
             try:
                 async with websockets.connect(ws_url) as ws:

@@ -4,7 +4,7 @@ from typing import Any
 
 from fastapi import APIRouter
 
-from app.core.config import get_settings
+from app.core.config import diagnose_gemini_key_shape, get_settings
 from app.core.redis import get_redis_client
 from app.services.quota.quota_manager import QuotaManager
 
@@ -20,50 +20,40 @@ async def monitoring_dashboard() -> dict[str, Any]:
 
     deferred_depth = await quota.get_deferred_queue_depth()
 
-    ai_provider_id = (settings.ai_provider or "gemini").lower()
-    if ai_provider_id == "openai":
-        ai_metrics = await quota.get_provider_metrics("openai")
-        ai_info = {
-            "provider_id": "openai",
-            "model": settings.openai_model,
-            "is_free_tier": False,
-            "configured": settings.openai_configured,
-            "status": "active" if settings.openai_configured else "unconfigured",
-            "deferred_queue_depth": deferred_depth,
-            **ai_metrics,
-        }
-    else:
-        ai_metrics = await quota.get_provider_metrics(
-            "gemini",
-            rpm_limit=settings.effective_gemini_rpm,
-            tpm_limit=settings.gemini_tpm_limit,
-            rpd_limit=settings.effective_gemini_rpd,
-        )
-        ai_last_err = str(ai_metrics.get("last_error") or "")
-        ai_auth_err = (
-            ai_metrics.get("rate_limit_status") == "auth_error"
-            or "API_KEY_INVALID" in ai_last_err.upper()
-            or "401" in ai_last_err
-            or "403" in ai_last_err
-        )
-        ai_info = {
-            "provider_id": "gemini",
-            "model": settings.gemini_model,
-            "is_free_tier": True,
-            "configured": settings.gemini_configured,
-            "status": (
-                "invalid_api_key"
-                if ai_auth_err
-                else (
-                    "quota_limited"
-                    if ai_metrics["rate_limit_status"] in ("rpd_exhausted", "rpm_throttled", "tpm_throttled")
-                    else ("active" if settings.gemini_configured else "awaiting_gemini_api_key")
-                )
-            ),
-            "deferred_queue_depth": deferred_depth,
-            "auto_paid_fallback": False,
-            **ai_metrics,
-        }
+    ai_metrics = await quota.get_provider_metrics(
+        "gemini",
+        rpm_limit=settings.effective_gemini_rpm,
+        tpm_limit=settings.gemini_tpm_limit,
+        rpd_limit=settings.effective_gemini_rpd,
+    )
+    ai_last_err = str(ai_metrics.get("last_error") or "")
+    ai_auth_err = (
+        ai_metrics.get("rate_limit_status") == "auth_error"
+        or "API_KEY_INVALID" in ai_last_err.upper()
+        or "401" in ai_last_err
+        or "403" in ai_last_err
+    )
+    key_diag = diagnose_gemini_key_shape(settings.clean_gemini_api_key)
+    ai_info = {
+        "provider_id": "gemini",
+        "model": settings.resolved_gemini_model,
+        "is_free_tier": True,
+        "gemini_only_enforced": True,
+        "configured": settings.gemini_configured,
+        "status": (
+            "invalid_api_key"
+            if ai_auth_err
+            else (
+                "quota_limited"
+                if ai_metrics["rate_limit_status"] in ("rpd_exhausted", "rpm_throttled", "tpm_throttled")
+                else ("active" if settings.gemini_configured else "awaiting_gemini_api_key")
+            )
+        ),
+        "deferred_queue_depth": deferred_depth,
+        "auto_paid_fallback": False,
+        "key_diagnostic": key_diag,
+        **ai_metrics,
+    }
 
     # News providers telemetry
     news_specs = [
@@ -98,7 +88,7 @@ async def monitoring_dashboard() -> dict[str, Any]:
     market_specs = [
         ("yahoo_finance", "Yahoo Finance Chart v8 (Free OHLCV + RVOL)", True, False, settings.enable_free_market_sources, "delayed_or_real_time"),
         ("cnbc_quote", "CNBC Quote JSON (Free Fallback)", True, False, settings.enable_free_market_sources, "delayed_or_real_time"),
-        ("massive", "Massive Market Data (Optional L1 Quotes)", False, True, settings.massive_configured, "real_time"),
+        ("massive", "Massive Market Data (Optional L1/Aggs)", False, True, settings.massive_configured, "delayed_or_real_time"),
         ("finnhub_quote", "Finnhub Quote (Optional)", True, True, settings.finnhub_configured, "real_time"),
     ]
     market_providers = []
@@ -132,17 +122,22 @@ async def monitoring_dashboard() -> dict[str, Any]:
         )
 
     limitations = []
-    if not settings.gemini_configured and ai_provider_id == "gemini":
+    if not settings.gemini_configured:
         limitations.append(
             "GEMINI_API_KEY not set — free news & market data still run, but live AI catalyst extraction is paused."
         )
     elif ai_info.get("status") == "invalid_api_key":
-        limitations.append(
-            "GEMINI_API_KEY was rejected by Google AI Studio (API_KEY_INVALID) — update GEMINI_API_KEY with a valid key to activate live Gemini analysis."
-        )
+        if not key_diag["matches_aiza_format"]:
+            limitations.append(
+                f"GEMINI_API_KEY was rejected by Google AI Studio (API_KEY_INVALID). {key_diag['hint']}"
+            )
+        else:
+            limitations.append(
+                "GEMINI_API_KEY was rejected by Google AI Studio (API_KEY_INVALID) — verify or regenerate a raw 39-character AIza... key at https://aistudio.google.com/apikey."
+            )
     if not settings.massive_configured or massive_auth_failed:
         limitations.append(
-            "Massive L1 quotes unavailable (unconfigured or 401 unauthorized) — falling back to Yahoo Finance / CNBC free feeds; Gate 5 enforces a stricter $5+ / $20M+ 20d dollar-volume tier."
+            "Massive L1 quotes unavailable (unconfigured or unauthorized) — falling back to Yahoo Finance / CNBC free feeds; Gate 5 enforces a stricter $5+ / $20M+ 20d dollar-volume tier."
         )
     if not settings.benzinga_configured:
         limitations.append(
@@ -161,7 +156,7 @@ async def monitoring_dashboard() -> dict[str, Any]:
         "market_providers": market_providers,
         "limitations": limitations,
         "feature_availability": {
-            "ai_catalyst_analysis": settings.gemini_configured or (ai_provider_id == "openai" and settings.openai_configured),
+            "ai_catalyst_analysis": settings.gemini_configured,
             "free_sec_edgar_filings": settings.enable_free_news_sources,
             "free_company_ir_wires": settings.enable_free_news_sources,
             "free_financial_rss": settings.enable_free_news_sources,

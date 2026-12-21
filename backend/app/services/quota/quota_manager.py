@@ -9,6 +9,8 @@ from zoneinfo import ZoneInfo
 
 import redis.asyncio as aioredis
 
+from app.core.config import scrub_secrets
+
 _PT = ZoneInfo("America/Los_Angeles")
 QUEUE_AI_DEFERRED = "queue:ai:deferred"
 
@@ -220,11 +222,12 @@ class QuotaManager:
                 },
             )
         else:
+            safe_error = scrub_secrets(error or "unknown")[:240]
             await self.redis.hincrby(stats_key, "requests_err", 1)
             await self.redis.hset(
                 stats_key,
                 mapping={
-                    "last_error": (error or "unknown")[:240],
+                    "last_error": safe_error,
                     "rate_limit_status": "error",
                 },
             )
@@ -247,13 +250,14 @@ class QuotaManager:
             else next_minute_epoch(ref)
         )
         status = "rpd_exhausted" if is_daily_exhausted else "rpm_throttled"
+        safe_error = scrub_secrets(error)[:240]
         await self.redis.hincrby(stats_key, "requests_429", 1)
         await self.redis.hset(
             stats_key,
             mapping={
                 "rate_limit_status": status,
                 "cooldown_until": str(retry_at),
-                "last_error": error[:240],
+                "last_error": safe_error,
             },
         )
         await self.redis.expire(stats_key, 172_800)
@@ -271,13 +275,14 @@ class QuotaManager:
         day = current_pt_day_key(ref)
         stats_key = f"quota:{provider}:stats:{day}"
         retry_at = ref.timestamp() + max(60, int(cooldown_seconds))
+        safe_error = scrub_secrets(error)[:240]
         await self.redis.hincrby(stats_key, "requests_err", 1)
         await self.redis.hset(
             stats_key,
             mapping={
                 "rate_limit_status": "auth_error",
                 "cooldown_until": str(retry_at),
-                "last_error": error[:240],
+                "last_error": safe_error,
             },
         )
         await self.redis.expire(stats_key, 172_800)

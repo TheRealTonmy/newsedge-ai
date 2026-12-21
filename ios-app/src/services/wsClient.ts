@@ -27,7 +27,8 @@ export class NewsEdgeWsClient {
       onSignal: (signal: TradingSignal) => void;
       onNews: (article: NewsArticle) => void;
       onLatency?: (ms: number) => void;
-    }
+    },
+    private getAuthToken?: () => string
   ) {}
 
   connect(): void {
@@ -58,6 +59,10 @@ export class NewsEdgeWsClient {
   private toWsUrl(httpUrl: string): string {
     const clean = httpUrl.replace(/\/+$/, '');
     const wsBase = clean.replace(/^https:\/\//i, 'wss://').replace(/^http:\/\//i, 'ws://');
+    const token = (this.getAuthToken?.() || '').trim();
+    if (token) {
+      return `${wsBase}/ws/v1/stream?token=${encodeURIComponent(token)}`;
+    }
     return `${wsBase}/ws/v1/stream`;
   }
 

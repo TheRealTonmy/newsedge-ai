@@ -101,6 +101,8 @@ export interface NewsArticle {
   source_credibility_score: number;
   published_at: string;
   ingested_at: string;
+  news_freshness?: 'live' | 'delayed' | 'synthetic';
+  ingestion_lag_seconds?: number;
   story_cluster_id: string | null;
   cluster_article_count: number;
   novelty_score: number;
@@ -162,6 +164,7 @@ export interface BackendHealth {
   service: string;
   architecture_mode?: string;
   active_ai_provider?: string;
+  gemini_only_enforced?: boolean;
   gemini_model?: string;
   environment: string;
   advisory_only: boolean;
@@ -206,10 +209,17 @@ export interface MonitoringDashboard {
     provider_id: string;
     model: string;
     is_free_tier: boolean;
+    gemini_only_enforced?: boolean;
     configured: boolean;
     status: string;
     deferred_queue_depth: number;
     auto_paid_fallback?: boolean;
+    key_diagnostic?: {
+      configured: boolean;
+      matches_aiza_format: boolean;
+      length: number;
+      hint: string;
+    };
     requests_ok: number;
     requests_429: number;
     requests_err: number;

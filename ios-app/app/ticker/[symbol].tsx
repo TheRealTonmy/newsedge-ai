@@ -16,6 +16,7 @@ import { LiquidGlassSurface } from '@/components/glass/LiquidGlassSurface';
 import { SignalCard } from '@/components/cards/SignalCard';
 import { NewsCard } from '@/components/cards/NewsCard';
 import { SyntheticBanner } from '@/components/badges/SyntheticBanner';
+import { FreshnessBadge } from '@/components/badges/FreshnessBadge';
 
 export default function TickerDetailScreen() {
   const { symbol } = useLocalSearchParams<{ symbol: string }>();
@@ -86,6 +87,7 @@ export default function TickerDetailScreen() {
   }
 
   const snap = overview.latest_snapshot;
+  const snapTimestamp = snap?.as_of_timestamp || snap?.captured_at || null;
 
   return (
     <ScrollView
@@ -128,12 +130,27 @@ export default function TickerDetailScreen() {
       </LiquidGlassSurface>
 
       <LiquidGlassSurface style={styles.card}>
-        <Text style={[styles.sectionTitle, { color: palette.textPrimary }]}>
-          Market Data Snapshot
-        </Text>
+        <View style={styles.snapHeaderRow}>
+          <Text style={[styles.sectionTitle, { color: palette.textPrimary, marginBottom: 0 }]}>
+            Market Data Snapshot
+          </Text>
+          {snap && !snap.is_synthetic && (
+            <FreshnessBadge
+              freshness={snap.data_freshness}
+              delayMinutes={snap.delay_minutes}
+              servedFromCache={snap.served_from_cache}
+              cacheAgeSeconds={snap.cache_age_seconds}
+              provider={snap.provider}
+            />
+          )}
+        </View>
         {snap ? (
           <>
             {snap.is_synthetic && <SyntheticBanner label={snap.data_source_label} />}
+            <Text style={[styles.snapMeta, { color: palette.textTertiary }]}>
+              Session: {snap.market_session.replace(/_/g, ' ').toUpperCase()}
+              {snapTimestamp ? ` • As of ${new Date(snapTimestamp).toLocaleString()}` : ''}
+            </Text>
             <View style={styles.grid}>
               <Metric label="Last Price" value={snap.last_price !== null ? `$${snap.last_price.toFixed(2)}` : '—'} palette={palette} />
               <Metric label="Day Change" value={snap.day_change_pct !== null ? `${snap.day_change_pct >= 0 ? '+' : ''}${snap.day_change_pct.toFixed(2)}%` : '—'} palette={palette} />
@@ -215,6 +232,15 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
   },
   watchBtnText: { fontSize: 12, fontWeight: '700' },
+  snapHeaderRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginBottom: 8,
+  },
+  snapMeta: { fontSize: 11, fontWeight: '500', marginBottom: 10 },
   sectionTitle: { fontSize: 16, fontWeight: '700', marginBottom: 10 },
   grid: { flexDirection: 'row', flexWrap: 'wrap', rowGap: 12 },
   metricCell: { width: '50%' },

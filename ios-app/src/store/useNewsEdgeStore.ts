@@ -1,4 +1,6 @@
 import { create } from 'zustand';
+import Constants from 'expo-constants';
+import * as SecureStore from 'expo-secure-store';
 import {
   BackendHealth,
   NewsArticle,
@@ -6,12 +8,18 @@ import {
   TradingSignal,
   WatchlistEntry,
 } from '@/types/api';
+import { setApiClientAuthToken } from '@/services/apiClient';
 import { WsStatus } from '@/services/wsClient';
 
 export type ThemeOverride = 'system' | 'light' | 'dark';
 
+const SECURE_AUTH_TOKEN_KEY = 'newsedge_api_auth_token';
+const DEFAULT_API_URL =
+  (Constants.expoConfig?.extra?.defaultApiUrl as string | undefined) || 'http://127.0.0.1:8000';
+
 interface NewsEdgeState {
   apiBaseUrl: string;
+  apiAuthToken: string;
   deviceId: string;
   themeOverride: ThemeOverride;
   includeSynthetic: boolean;
@@ -24,6 +32,8 @@ interface NewsEdgeState {
   health: BackendHealth | null;
 
   setApiBaseUrl: (url: string) => void;
+  setApiAuthToken: (token: string) => void;
+  hydrateAuthToken: () => Promise<void>;
   setThemeOverride: (mode: ThemeOverride) => void;
   setIncludeSynthetic: (value: boolean) => void;
   setSignalFilter: (filter: SignalType | 'ALL') => void;
@@ -38,7 +48,8 @@ interface NewsEdgeState {
 }
 
 export const useNewsEdgeStore = create<NewsEdgeState>((set, get) => ({
-  apiBaseUrl: 'http://127.0.0.1:8000',
+  apiBaseUrl: DEFAULT_API_URL,
+  apiAuthToken: '',
   deviceId: 'ios26-newsedge-device-local',
   themeOverride: 'system',
   includeSynthetic: false,
@@ -51,6 +62,28 @@ export const useNewsEdgeStore = create<NewsEdgeState>((set, get) => ({
   health: null,
 
   setApiBaseUrl: (apiBaseUrl) => set({ apiBaseUrl }),
+  setApiAuthToken: (token) => {
+    const cleaned = token.trim();
+    setApiClientAuthToken(cleaned);
+    set({ apiAuthToken: cleaned });
+    if (cleaned) {
+      SecureStore.setItemAsync(SECURE_AUTH_TOKEN_KEY, cleaned).catch(() => undefined);
+    } else {
+      SecureStore.deleteItemAsync(SECURE_AUTH_TOKEN_KEY).catch(() => undefined);
+    }
+  },
+  hydrateAuthToken: async () => {
+    try {
+      const saved = await SecureStore.getItemAsync(SECURE_AUTH_TOKEN_KEY);
+      if (saved && saved.trim()) {
+        const cleaned = saved.trim();
+        setApiClientAuthToken(cleaned);
+        set({ apiAuthToken: cleaned });
+      }
+    } catch {
+      // Ignore secure storage unavailability on simulator/web
+    }
+  },
   setThemeOverride: (themeOverride) => set({ themeOverride }),
   setIncludeSynthetic: (includeSynthetic) =>
     set((state) => ({
