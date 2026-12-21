@@ -18,7 +18,7 @@ from app.services.ai.base import (
     AIQuotaExhaustedError,
     BaseAIProvider,
 )
-from app.services.ai.gemini_provider import GeminiAIProvider
+from app.services.ai.gemini_provider import GeminiAIProvider, _is_transient_error
 from app.services.quota.quota_manager import QuotaManager
 
 logger = logging.getLogger(__name__)
@@ -280,6 +280,20 @@ class CatalystAnalyzer:
                     )
                     raise AIQuotaDeferredError(
                         reason="auth_error",
+                        retry_at_epoch=retry_at,
+                    ) from exc
+                if _is_transient_error(exc):
+                    retry_at = time.time() + 45.0
+                    if quota is not None:
+                        await quota.record_provider_event(
+                            self.provider.provider_id, ok=False, error=safe_err
+                        )
+                    logger.warning(
+                        "All Gemini free-tier models transiently unavailable; deferring batch 45s: %s",
+                        safe_err,
+                    )
+                    raise AIQuotaDeferredError(
+                        reason="upstream_unavailable",
                         retry_at_epoch=retry_at,
                     ) from exc
                 if quota is not None:

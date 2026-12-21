@@ -87,12 +87,24 @@ export default function SignalPerformanceScreen() {
       {perf && (
         <>
           <LiquidGlassSurface style={styles.card}>
-            <Text style={[styles.title, { color: palette.textPrimary }]}>
-              Historical Signal Performance
-            </Text>
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+              <Text style={[styles.title, { color: palette.textPrimary, marginBottom: 0 }]}>
+                Historical Signal Performance
+              </Text>
+              {perf.look_ahead_guard_enforced ? (
+                <Text style={[styles.meta, { color: palette.buy, fontWeight: '700' }]}>
+                  NO LOOK-AHEAD
+                </Text>
+              ) : null}
+            </View>
             <Text style={[styles.body, { color: palette.textSecondary }]}>
               {perf.methodology_note}
             </Text>
+            {perf.slippage_model_note ? (
+              <Text style={[styles.body, { color: palette.textTertiary, marginTop: 6 }]}>
+                {perf.slippage_model_note}
+              </Text>
+            ) : null}
             <View style={styles.summaryRow}>
               <StatPill label="Total Signals" value={String(perf.total_signals)} palette={palette} />
               <StatPill
@@ -115,19 +127,25 @@ export default function SignalPerformanceScreen() {
                 <View style={styles.verdictLeft}>
                   <SignalBadge type={row.signal_type} />
                   <Text style={[styles.meta, { color: palette.textTertiary }]}>
-                    {row.evaluated_count}/{row.total_count} matured
+                    {row.evaluated_count}/{row.total_count} matured • ~{(row.assumed_round_trip_cost_bps ?? 20).toFixed(0)}bps cost
                   </Text>
                 </View>
                 <View style={styles.verdictRight}>
                   <Text style={[styles.metric, { color: palette.textPrimary }]}>
-                    Avg:{' '}
+                    Gross:{' '}
                     {row.avg_return_pct !== null
                       ? `${row.avg_return_pct >= 0 ? '+' : ''}${row.avg_return_pct.toFixed(2)}%`
                       : 'Insufficient history'}
                   </Text>
                   <Text style={[styles.meta, { color: palette.textSecondary }]}>
-                    Hit rate:{' '}
-                    {row.directional_hit_rate_pct !== null
+                    Net:{' '}
+                    {row.avg_net_return_pct != null
+                      ? `${row.avg_net_return_pct >= 0 ? '+' : ''}${row.avg_net_return_pct.toFixed(2)}%`
+                      : '—'}{' '}
+                    • Hit:{' '}
+                    {row.net_hit_rate_pct != null
+                      ? `${row.net_hit_rate_pct.toFixed(1)}%`
+                      : row.directional_hit_rate_pct !== null
                       ? `${row.directional_hit_rate_pct.toFixed(1)}%`
                       : '—'}
                   </Text>
@@ -172,16 +190,22 @@ export default function SignalPerformanceScreen() {
                             styles.metric,
                             {
                               color:
-                                item.return_pct >= 0 ? palette.buy : palette.bearish,
+                                (item.net_return_pct ?? item.return_pct) >= 0
+                                  ? palette.buy
+                                  : palette.bearish,
                             },
                           ]}
                         >
                           {item.return_pct >= 0 ? '+' : ''}
                           {item.return_pct.toFixed(2)}%
+                          {item.net_return_pct != null
+                            ? ` (net ${item.net_return_pct >= 0 ? '+' : ''}${item.net_return_pct.toFixed(2)}%)`
+                            : ''}
                         </Text>
                         <Text style={[styles.meta, { color: palette.textTertiary }]}>
                           ${item.entry_price?.toFixed(2)} → ${item.latest_price?.toFixed(2)} (
-                          {item.elapsed_minutes}m)
+                          {item.elapsed_minutes}m
+                          {item.estimated_cost_bps != null ? ` • -${item.estimated_cost_bps.toFixed(0)}bps` : ''})
                         </Text>
                       </>
                     ) : (

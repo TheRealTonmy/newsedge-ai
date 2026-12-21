@@ -20,6 +20,7 @@ export default function WatchlistScreen() {
   const palette = useAppTheme();
   const router = useRouter();
   const [query, setQuery] = useState('');
+  const [viewMode, setViewMode] = useState<'all' | 'watchlist'>('all');
   const [tickers, setTickers] = useState<TickerItem[]>([]);
   const [refreshing, setRefreshing] = useState(false);
 
@@ -30,6 +31,11 @@ export default function WatchlistScreen() {
   const setWatchlist = useNewsEdgeStore((s) => s.setWatchlist);
 
   const watchedSymbols = new Set(watchlist.map((w) => w.symbol));
+
+  const displayedTickers =
+    viewMode === 'watchlist'
+      ? tickers.filter((t) => watchedSymbols.has(t.symbol))
+      : tickers;
 
   const loadData = useCallback(async () => {
     setRefreshing(true);
@@ -85,13 +91,56 @@ export default function WatchlistScreen() {
             },
           ]}
         />
-        <Text style={[styles.subText, { color: palette.textTertiary }]}>
-          Watching {watchlist.length} symbol{watchlist.length === 1 ? '' : 's'}
-        </Text>
+        <View style={styles.segRow}>
+          <Pressable
+            onPress={() => {
+              Haptics.selectionAsync().catch(() => undefined);
+              setViewMode('all');
+            }}
+            style={[
+              styles.segBtn,
+              {
+                backgroundColor: viewMode === 'all' ? palette.accent : palette.surfaceOpaque,
+                borderColor: viewMode === 'all' ? palette.accent : palette.surfaceBorder,
+              },
+            ]}
+          >
+            <Text
+              style={[
+                styles.segText,
+                { color: viewMode === 'all' ? '#FFFFFF' : palette.textSecondary },
+              ]}
+            >
+              All US Tickers
+            </Text>
+          </Pressable>
+          <Pressable
+            onPress={() => {
+              Haptics.selectionAsync().catch(() => undefined);
+              setViewMode('watchlist');
+            }}
+            style={[
+              styles.segBtn,
+              {
+                backgroundColor: viewMode === 'watchlist' ? palette.accent : palette.surfaceOpaque,
+                borderColor: viewMode === 'watchlist' ? palette.accent : palette.surfaceBorder,
+              },
+            ]}
+          >
+            <Text
+              style={[
+                styles.segText,
+                { color: viewMode === 'watchlist' ? '#FFFFFF' : palette.textSecondary },
+              ]}
+            >
+              My Watchlist ({watchlist.length})
+            </Text>
+          </Pressable>
+        </View>
       </View>
 
       <FlatList
-        data={tickers}
+        data={displayedTickers}
         keyExtractor={(item) => item.symbol}
         contentContainerStyle={styles.list}
         refreshControl={
@@ -175,6 +224,22 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '600',
     marginTop: 8,
+  },
+  segRow: {
+    flexDirection: 'row',
+    gap: 8,
+    marginTop: 10,
+  },
+  segBtn: {
+    flex: 1,
+    alignItems: 'center',
+    paddingVertical: 8,
+    borderRadius: 10,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  segText: {
+    fontSize: 12,
+    fontWeight: '700',
   },
   list: {
     paddingHorizontal: 16,

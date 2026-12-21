@@ -139,7 +139,10 @@ class GeminiAIProvider(BaseAIProvider):
             timeout_ms = max(1000, int(self.settings.gemini_timeout_seconds * 1000))
             self._client = genai.Client(
                 api_key=self.settings.clean_gemini_api_key,
-                http_options=types.HttpOptions(timeout=timeout_ms),
+                http_options=types.HttpOptions(
+                    timeout=timeout_ms,
+                    retry_options=types.HttpRetryOptions(attempts=1),
+                ),
             )
         return self._client
 
@@ -181,6 +184,7 @@ class GeminiAIProvider(BaseAIProvider):
     ) -> tuple[str, int, str]:
         candidates = self._candidate_models()
         last_not_found: Exception | None = None
+        last_recoverable_error: Exception | None = None
 
         for idx, candidate in enumerate(candidates):
             for attempt in range(3):
@@ -209,19 +213,31 @@ class GeminiAIProvider(BaseAIProvider):
                                 scrub_secrets(str(exc), self.settings),
                             )
                         break
-                    if _is_transient_error(exc) and attempt < 2:
-                        backoff = (0.4 if attempt == 0 else 0.9) + random.uniform(0.0, 0.15)
-                        logger.warning(
-                            "Transient Gemini error on '%s' (attempt %d/3); retrying in %.2fs: %s",
-                            candidate,
-                            attempt + 1,
-                            backoff,
-                            scrub_secrets(str(exc), self.settings),
-                        )
-                        await asyncio.sleep(backoff)
-                        continue
+                    if _is_transient_error(exc):
+                        if attempt < 2:
+                            backoff = (0.4 if attempt == 0 else 0.9) + random.uniform(0.0, 0.15)
+                            logger.warning(
+                                "Transient Gemini error on '%s' (attempt %d/3); retrying in %.2fs: %s",
+                                candidate,
+                                attempt + 1,
+                                backoff,
+                                scrub_secrets(str(exc), self.settings),
+                            )
+                            await asyncio.sleep(backoff)
+                            continue
+                        last_recoverable_error = exc
+                        if idx < len(candidates) - 1:
+                            logger.warning(
+                                "Gemini free-tier model '%s' remained unavailable after 3 attempts; trying fallback '%s': %s",
+                                candidate,
+                                candidates[idx + 1],
+                                scrub_secrets(str(exc), self.settings),
+                            )
+                        break
                     raise
 
+        if last_recoverable_error is not None:
+            raise last_recoverable_error
         if last_not_found is not None:
             raise last_not_found
         raise RuntimeError("No eligible Gemini free-tier model succeeded.")

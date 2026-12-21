@@ -17,6 +17,7 @@ import { apiClient } from '@/services/apiClient';
 import { SignalCard } from '@/components/cards/SignalCard';
 import { StatusPill } from '@/components/common/StatusPill';
 import { SyntheticBanner } from '@/components/badges/SyntheticBanner';
+import { LiquidGlassSurface } from '@/components/glass/LiquidGlassSurface';
 
 const FILTERS: Array<SignalType | 'ALL'> = ['ALL', 'BUY', 'BEARISH', 'WATCH', 'AVOID'];
 
@@ -33,14 +34,25 @@ export default function LiveSignalsScreen() {
   const setSignals = useNewsEdgeStore((s) => s.setSignals);
   const wsStatus = useNewsEdgeStore((s) => s.wsStatus);
   const lastLatencyMs = useNewsEdgeStore((s) => s.lastLatencyMs);
+  const health = useNewsEdgeStore((s) => s.health);
+
+  const visible = useMemo(
+    () => signals.filter((item) => includeSynthetic || !item.is_synthetic),
+    [signals, includeSynthetic]
+  );
+
+  const verdictCounts = useMemo(() => {
+    const counts: Record<SignalType, number> = { BUY: 0, BEARISH: 0, WATCH: 0, AVOID: 0 };
+    for (const s of visible) {
+      counts[s.signal_type] = (counts[s.signal_type] ?? 0) + 1;
+    }
+    return counts;
+  }, [visible]);
 
   const filtered = useMemo(() => {
-    return signals.filter((item) => {
-      if (!includeSynthetic && item.is_synthetic) return false;
-      if (signalFilter !== 'ALL' && item.signal_type !== signalFilter) return false;
-      return true;
-    });
-  }, [signals, includeSynthetic, signalFilter]);
+    if (signalFilter === 'ALL') return visible;
+    return visible.filter((item) => item.signal_type === signalFilter);
+  }, [visible, signalFilter]);
 
   const onRefresh = useCallback(async () => {
     setRefreshing(true);
@@ -68,25 +80,33 @@ export default function LiveSignalsScreen() {
           ok={wsStatus === 'connected'}
           muted={wsStatus === 'connecting'}
         />
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-          <Pressable
-            onPress={() => router.push('/performance')}
-            style={[
-              styles.filterChip,
-              {
-                paddingHorizontal: 10,
-                paddingVertical: 4,
-                backgroundColor: palette.surfaceOpaque,
-                borderColor: palette.surfaceBorder,
-              },
-            ]}
-          >
-            <Text style={[styles.filterText, { color: palette.accent }]}>Performance</Text>
-          </Pressable>
-          <Text style={[styles.countText, { color: palette.textTertiary }]}>
-            {filtered.length} signals
-          </Text>
-        </View>
+        <StatusPill
+          label={health?.providers.gemini_configured ? 'GEMINI FREE' : 'GEMINI PAUSED'}
+          ok={Boolean(health?.providers.gemini_configured)}
+          muted={!health?.providers.gemini_configured}
+        />
+      </View>
+
+      <View style={styles.summaryWrap}>
+        <LiquidGlassSurface style={styles.summaryCard}>
+          <View style={styles.summaryGrid}>
+            <CountCell label="BUY" count={verdictCounts.BUY} color={palette.buy} />
+            <CountCell label="BEARISH" count={verdictCounts.BEARISH} color={palette.bearish} />
+            <CountCell label="WATCH" count={verdictCounts.WATCH} color={palette.watch} />
+            <CountCell label="AVOID" count={verdictCounts.AVOID} color={palette.textSecondary} />
+          </View>
+          <View style={[styles.quickRow, { borderTopColor: palette.divider }]}>
+            <Pressable onPress={() => router.push('/performance')} style={styles.quickBtn}>
+              <Text style={[styles.quickText, { color: palette.accent }]}>Performance →</Text>
+            </Pressable>
+            <Pressable onPress={() => router.push('/(tabs)/news')} style={styles.quickBtn}>
+              <Text style={[styles.quickText, { color: palette.accent }]}>Breaking Wire →</Text>
+            </Pressable>
+            <Text style={[styles.countText, { color: palette.textTertiary }]}>
+              {filtered.length} shown
+            </Text>
+          </View>
+        </LiquidGlassSurface>
       </View>
 
       {includeSynthetic && (
@@ -173,6 +193,23 @@ export default function LiveSignalsScreen() {
   );
 }
 
+function CountCell({
+  label,
+  count,
+  color,
+}: {
+  label: string;
+  count: number;
+  color: string;
+}) {
+  return (
+    <View style={styles.countCell}>
+      <Text style={[styles.countValue, { color }]}>{count}</Text>
+      <Text style={[styles.countLabel, { color }]}>{label}</Text>
+    </View>
+  );
+}
+
 const styles = StyleSheet.create({
   container: { flex: 1 },
   statusRow: {
@@ -182,6 +219,49 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     paddingTop: 6,
     paddingBottom: 8,
+  },
+  summaryWrap: {
+    paddingHorizontal: 16,
+    marginBottom: 10,
+  },
+  summaryCard: {
+    paddingHorizontal: 12,
+    paddingTop: 12,
+    paddingBottom: 10,
+  },
+  summaryGrid: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    marginBottom: 10,
+  },
+  countCell: {
+    flex: 1,
+    alignItems: 'center',
+  },
+  countValue: {
+    fontSize: 20,
+    fontWeight: '800',
+    fontVariant: ['tabular-nums'],
+  },
+  countLabel: {
+    fontSize: 10,
+    fontWeight: '700',
+    letterSpacing: 0.4,
+    marginTop: 2,
+  },
+  quickRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    borderTopWidth: StyleSheet.hairlineWidth,
+    paddingTop: 8,
+  },
+  quickBtn: {
+    paddingVertical: 2,
+  },
+  quickText: {
+    fontSize: 12,
+    fontWeight: '700',
   },
   countText: {
     fontSize: 12,

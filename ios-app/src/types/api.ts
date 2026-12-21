@@ -272,6 +272,29 @@ export interface NotificationDelivery {
   sent_at: string;
 }
 
+export interface DiscordDeliveryItem {
+  id: string;
+  signal_id: string | null;
+  symbol: string;
+  signal_type: string;
+  status: string;
+  error: string | null;
+  sent_at: string;
+}
+
+export interface DiscordAlertConfig {
+  configured: boolean;
+  webhook_masked: string | null;
+  enabled: boolean;
+  signal_types: SignalType[];
+  alert_tickers: string[];
+  min_signal_score: number;
+  include_synthetic: boolean;
+  cooldown_seconds: number;
+  retry_queue_depth: number;
+  recent_deliveries: DiscordDeliveryItem[];
+}
+
 export interface VerdictPerformanceStats {
   signal_type: SignalType;
   total_count: number;
@@ -279,6 +302,9 @@ export interface VerdictPerformanceStats {
   directional_hit_rate_pct: number | null;
   avg_return_pct: number | null;
   median_return_pct: number | null;
+  avg_net_return_pct?: number | null;
+  net_hit_rate_pct?: number | null;
+  assumed_round_trip_cost_bps?: number;
 }
 
 export interface SignalOutcomeRow {
@@ -292,6 +318,9 @@ export interface SignalOutcomeRow {
   latest_price: number | null;
   return_pct: number | null;
   directional_correct: boolean | null;
+  estimated_cost_bps?: number | null;
+  net_return_pct?: number | null;
+  net_directional_correct?: boolean | null;
   elapsed_minutes: number | null;
   status: 'evaluated' | 'awaiting_post_snapshot' | 'no_entry_price';
   latest_data_freshness: string | null;
@@ -308,5 +337,7 @@ export interface SignalPerformanceResponse {
   by_verdict: VerdictPerformanceStats[];
   recent_outcomes: SignalOutcomeRow[];
   methodology_note: string;
+  look_ahead_guard_enforced?: boolean;
+  slippage_model_note?: string;
   advisory_only: boolean;
 }

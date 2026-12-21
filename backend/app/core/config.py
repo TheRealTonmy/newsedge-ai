@@ -1,11 +1,19 @@
 from __future__ import annotations
 
 from functools import lru_cache
+import os
+from pathlib import Path
 import re
 from typing import Any, Optional
 
 from pydantic import Field
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import (
+    BaseSettings,
+    PydanticBaseSettingsSource,
+    SettingsConfigDict,
+)
+
+_BACKEND_ENV_FILE = Path(__file__).resolve().parents[2] / ".env"
 
 # Verified Google AI Studio Free-Tier Flash model limits (Dec 2026).
 # NOTE: gemini-2.5-flash, gemini-3.5-flash, gemini-2.5-pro, and gemini-3.7-flash are deprecated.
@@ -27,9 +35,9 @@ DEPRECATED_GEMINI_MODEL_MAP: dict[str, str] = {
 FREE_TIER_MODEL_FALLBACK_ORDER: tuple[str, ...] = (
     "gemini-3.5-flash-lite",
     "gemini-3.6-flash",
+    "gemini-3.1-flash-lite",
     "gemini-3.8-flash",
     "gemini-4-hydrogen",
-    "gemini-3.1-flash-lite",
 )
 
 _TOKEN_PREFIX_RE = re.compile(
@@ -75,17 +83,19 @@ def diagnose_gemini_key_shape(raw_or_clean: str | None) -> dict[str, Any]:
             "matches_aiza_format": False,
             "length": 0,
             "hint": (
-                "GEMINI_API_KEY is not set. Create a free 39-character AIza... API key "
-                "at https://aistudio.google.com/apikey."
+                "GEMINI_API_KEY is not set. Create a free Google AI Studio API key "
+                "(39-char AIza... or AQ....) at https://aistudio.google.com/apikey."
             ),
         }
-    matches = len(cleaned) == 39 and cleaned.startswith("AIza")
+    matches = (len(cleaned) == 39 and cleaned.startswith("AIza")) or (
+        cleaned.startswith("AQ.") and 40 <= len(cleaned) <= 80
+    )
     if matches:
-        hint = "Key matches standard 39-character Google AI Studio (AIza...) format."
+        hint = "Key matches Google AI Studio API key format."
     else:
         hint = (
             f"Key length is {len(cleaned)} and does not match Google AI Studio's "
-            "39-character AIza... format. Generate a raw API key at "
+            "API key format (39-character AIza... or AQ....). Generate a key at "
             "https://aistudio.google.com/apikey."
         )
     return {
@@ -141,11 +151,25 @@ class Settings(BaseSettings):
     """
 
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=str(_BACKEND_ENV_FILE),
         env_file_encoding="utf-8",
         case_sensitive=False,
         extra="ignore",
     )
+
+    @classmethod
+    def settings_customise_sources(
+        cls,
+        settings_cls: type[BaseSettings],
+        init_settings: PydanticBaseSettingsSource,
+        env_settings: PydanticBaseSettingsSource,
+        dotenv_settings: PydanticBaseSettingsSource,
+        file_secret_settings: PydanticBaseSettingsSource,
+    ) -> tuple[PydanticBaseSettingsSource, ...]:
+        if os.environ.get("NEWSEDGE_IGNORE_DOTENV") == "1":
+            return (init_settings, env_settings, file_secret_settings)
+        # Allow explicit backend/.env to override stale container environment variables
+        return (init_settings, dotenv_settings, env_settings, file_secret_settings)
 
     # Environment
     environment: str = "development"
@@ -217,8 +241,22 @@ class Settings(BaseSettings):
     # Developer Synthetic Replay (must be False in production)
     allow_synthetic_replay: bool = True
 
-    # Phase 2 Reserved: Discord webhook (never hardcoded)
+    # Phase 2: Discord webhook integration (never hardcoded)
     discord_webhook_url: Optional[str] = None
+    discord_enabled: bool = True
+    discord_min_signal_score: float = 75.0
+    discord_signal_types: list[str] = Field(default_factory=lambda: ["BUY", "BEARISH"])
+    discord_alert_tickers: list[str] = Field(default_factory=list)
+    discord_include_synthetic: bool = False
+    discord_cooldown_seconds: int = 900
+
+    @property
+    def clean_discord_webhook_url(self) -> Optional[str]:
+        return sanitize_api_token(self.discord_webhook_url)
+
+    @property
+    def discord_configured(self) -> bool:
+        return bool(self.clean_discord_webhook_url)
 
     @property
     def clean_gemini_api_key(self) -> Optional[str]:

@@ -148,9 +148,14 @@ async def monitoring_dashboard() -> dict[str, Any]:
             "FINNHUB_API_KEY not configured (optional) — secondary paid/token news & quote stream skipped."
         )
 
+    discord_configured = settings.discord_configured
+    if not discord_configured:
+        discord_configured = bool(await redis.hget("discord:config", "webhook_url"))
+
     return {
         "architecture_mode": "free_first",
         "zero_unexpected_spend": True,
+        "discord_phase2_configured": discord_configured,
         "ai_provider": ai_info,
         "news_providers": news_providers,
         "market_providers": market_providers,
@@ -164,6 +169,7 @@ async def monitoring_dashboard() -> dict[str, Any]:
             "l1_bid_ask_spread": settings.massive_configured,
             "optional_benzinga_stream": settings.benzinga_configured,
             "optional_finnhub_stream": settings.finnhub_configured,
+            "discord_phase2_alerts": discord_configured,
             "auto_trade_execution": False,
         },
     }

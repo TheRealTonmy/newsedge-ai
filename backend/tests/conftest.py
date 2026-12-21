@@ -21,6 +21,7 @@ os.environ.setdefault("REDIS_URL", "redis://127.0.0.1:6379/15")
 os.environ.setdefault("ALLOW_SYNTHETIC_REPLAY", "true")
 os.environ.setdefault("ENABLE_BACKGROUND_WORKERS", "false")
 os.environ.setdefault("RATE_LIMIT_REQUESTS_PER_MINUTE", "1000")
+os.environ["NEWSEDGE_IGNORE_DOTENV"] = "1"
 
 from app.core.config import get_settings
 from app.core.redis import ensure_stream_groups

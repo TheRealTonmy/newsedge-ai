@@ -50,3 +50,37 @@ class NotificationDeliveryOut(BaseModel):
     provider_ticket_id: Optional[str] = None
     error_message: Optional[str] = None
     sent_at: datetime
+
+
+class DiscordConfigUpdate(BaseModel):
+    webhook_url: Optional[str] = Field(default=None, max_length=512)
+    clear_webhook: bool = False
+    enabled: Optional[bool] = None
+    signal_types: Optional[list[SignalTypeFilter]] = None
+    alert_tickers: Optional[list[str]] = None
+    min_signal_score: Optional[float] = Field(default=None, ge=0.0, le=100.0)
+    include_synthetic: Optional[bool] = None
+    cooldown_seconds: Optional[int] = Field(default=None, ge=0, le=86_400)
+
+
+class DiscordDeliveryOut(BaseModel):
+    id: str
+    signal_id: Optional[str] = None
+    symbol: str
+    signal_type: str
+    status: str
+    error: Optional[str] = None
+    sent_at: str
+
+
+class DiscordConfigOut(BaseModel):
+    configured: bool
+    webhook_masked: Optional[str] = None
+    enabled: bool
+    signal_types: list[str]
+    alert_tickers: list[str] = Field(default_factory=list)
+    min_signal_score: float
+    include_synthetic: bool
+    cooldown_seconds: int
+    retry_queue_depth: int = 0
+    recent_deliveries: list[DiscordDeliveryOut] = Field(default_factory=list)

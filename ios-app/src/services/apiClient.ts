@@ -1,5 +1,6 @@
 import {
   BackendHealth,
+  DiscordAlertConfig,
   MonitoringDashboard,
   NewsArticle,
   NotificationDelivery,
@@ -179,6 +180,61 @@ export const apiClient = {
         body: JSON.stringify(body),
       }
     );
+  },
+
+  getNotificationPreferences(baseUrl: string, deviceId: string): Promise<NotificationPreferences> {
+    return requestJson<NotificationPreferences>(
+      buildUrl(baseUrl, '/api/v1/notifications/preferences'),
+      {
+        headers: { 'X-Device-ID': deviceId },
+      }
+    );
+  },
+
+  sendTestPush(
+    baseUrl: string,
+    deviceId: string
+  ): Promise<{ status: string; provider_ticket_id?: string | null; detail?: string }> {
+    return requestJson(buildUrl(baseUrl, '/api/v1/notifications/test'), {
+      method: 'POST',
+      headers: { 'X-Device-ID': deviceId },
+    });
+  },
+
+  getDiscordConfig(baseUrl: string): Promise<DiscordAlertConfig> {
+    return requestJson<DiscordAlertConfig>(
+      buildUrl(baseUrl, '/api/v1/notifications/discord/config')
+    );
+  },
+
+  updateDiscordConfig(
+    baseUrl: string,
+    body: {
+      webhook_url?: string;
+      clear_webhook?: boolean;
+      enabled?: boolean;
+      signal_types?: SignalType[];
+      alert_tickers?: string[];
+      min_signal_score?: number;
+      include_synthetic?: boolean;
+      cooldown_seconds?: number;
+    }
+  ): Promise<DiscordAlertConfig> {
+    return requestJson<DiscordAlertConfig>(
+      buildUrl(baseUrl, '/api/v1/notifications/discord/config'),
+      {
+        method: 'PUT',
+        body: JSON.stringify(body),
+      }
+    );
+  },
+
+  sendTestDiscord(
+    baseUrl: string
+  ): Promise<{ status: string; http_status?: number; detail?: string; error?: string }> {
+    return requestJson(buildUrl(baseUrl, '/api/v1/notifications/discord/test'), {
+      method: 'POST',
+    });
   },
 
   getNotificationHistory(baseUrl: string, deviceId: string): Promise<NotificationDelivery[]> {

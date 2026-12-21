@@ -1,20 +1,30 @@
 import React, { useCallback, useMemo, useState } from 'react';
 import {
   FlatList,
+  Pressable,
   RefreshControl,
   StyleSheet,
   Text,
   TextInput,
   View,
 } from 'react-native';
+import * as Haptics from 'expo-haptics';
 import { useAppTheme } from '@/theme/useAppTheme';
 import { useNewsEdgeStore } from '@/store/useNewsEdgeStore';
 import { apiClient } from '@/services/apiClient';
 import { NewsCard } from '@/components/cards/NewsCard';
 
+type FreshnessFilter = 'ALL' | 'live' | 'delayed';
+const FRESHNESS_CHIPS: Array<{ key: FreshnessFilter; label: string }> = [
+  { key: 'ALL', label: 'ALL' },
+  { key: 'live', label: 'LIVE WIRE' },
+  { key: 'delayed', label: 'DELAYED RSS' },
+];
+
 export default function BreakingWireScreen() {
   const palette = useAppTheme();
   const [query, setQuery] = useState('');
+  const [freshnessFilter, setFreshnessFilter] = useState<FreshnessFilter>('ALL');
   const [refreshing, setRefreshing] = useState(false);
 
   const apiBaseUrl = useNewsEdgeStore((s) => s.apiBaseUrl);
@@ -26,6 +36,10 @@ export default function BreakingWireScreen() {
     const q = query.trim().toLowerCase();
     return news.filter((item) => {
       if (!includeSynthetic && item.is_synthetic) return false;
+      if (freshnessFilter !== 'ALL' && !item.is_synthetic) {
+        const eff = item.news_freshness ?? (item.provider === 'financial_rss' ? 'delayed' : 'live');
+        if (eff !== freshnessFilter) return false;
+      }
       if (!q) return true;
       return (
         item.headline.toLowerCase().includes(q) ||
@@ -33,7 +47,7 @@ export default function BreakingWireScreen() {
         item.tickers.some((t) => t.symbol.toLowerCase().includes(q))
       );
     });
-  }, [news, query, includeSynthetic]);
+  }, [news, query, includeSynthetic, freshnessFilter]);
 
   const onRefresh = useCallback(async () => {
     setRefreshing(true);
@@ -66,6 +80,36 @@ export default function BreakingWireScreen() {
             },
           ]}
         />
+        <View style={styles.chipRow}>
+          {FRESHNESS_CHIPS.map((chip) => {
+            const active = freshnessFilter === chip.key;
+            return (
+              <Pressable
+                key={chip.key}
+                onPress={() => {
+                  Haptics.selectionAsync().catch(() => undefined);
+                  setFreshnessFilter(chip.key);
+                }}
+                style={[
+                  styles.chip,
+                  {
+                    backgroundColor: active ? palette.accent : palette.surfaceOpaque,
+                    borderColor: active ? palette.accent : palette.surfaceBorder,
+                  },
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.chipText,
+                    { color: active ? '#FFFFFF' : palette.textSecondary },
+                  ]}
+                >
+                  {chip.label}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
       </View>
 
       <FlatList
@@ -117,6 +161,22 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
     paddingVertical: 10,
     fontSize: 15,
+  },
+  chipRow: {
+    flexDirection: 'row',
+    gap: 8,
+    marginTop: 10,
+  },
+  chip: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 999,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  chipText: {
+    fontSize: 11,
+    fontWeight: '700',
+    letterSpacing: 0.4,
   },
   list: {
     paddingHorizontal: 16,

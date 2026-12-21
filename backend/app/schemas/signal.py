@@ -192,6 +192,9 @@ class VerdictPerformanceStats(BaseModel):
     directional_hit_rate_pct: Optional[float] = None
     avg_return_pct: Optional[float] = None
     median_return_pct: Optional[float] = None
+    avg_net_return_pct: Optional[float] = None
+    net_hit_rate_pct: Optional[float] = None
+    assumed_round_trip_cost_bps: float = 20.0
 
 
 class SignalOutcomeRow(BaseModel):
@@ -205,6 +208,9 @@ class SignalOutcomeRow(BaseModel):
     latest_price: Optional[float] = None
     return_pct: Optional[float] = None
     directional_correct: Optional[bool] = None
+    estimated_cost_bps: Optional[float] = None
+    net_return_pct: Optional[float] = None
+    net_directional_correct: Optional[bool] = None
     elapsed_minutes: Optional[int] = None
     status: Literal["evaluated", "awaiting_post_snapshot", "no_entry_price"]
     latest_data_freshness: Optional[str] = None
@@ -221,4 +227,6 @@ class SignalPerformanceResponse(BaseModel):
     by_verdict: list[VerdictPerformanceStats]
     recent_outcomes: list[SignalOutcomeRow]
     methodology_note: str
+    look_ahead_guard_enforced: bool = True
+    slippage_model_note: str = ""
     advisory_only: bool = True

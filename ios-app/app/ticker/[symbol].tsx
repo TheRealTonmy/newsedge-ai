@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Pressable,
+  RefreshControl,
   ScrollView,
   StyleSheet,
   Text,
@@ -31,14 +32,16 @@ export default function TickerDetailScreen() {
 
   const [overview, setOverview] = useState<TickerOverview | null>(null);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const sym = (symbol || '').toUpperCase();
   const isWatched = watchlist.some((w) => w.symbol === sym);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (isRefresh = false) => {
     if (!sym) return;
-    setLoading(true);
+    if (isRefresh) setRefreshing(true);
+    else setLoading(true);
     setError(null);
     try {
       const res = await apiClient.getTickerOverview(apiBaseUrl, sym, includeSynthetic);
@@ -47,11 +50,12 @@ export default function TickerDetailScreen() {
       setError(err instanceof Error ? err.message : 'Unable to load ticker.');
     } finally {
       setLoading(false);
+      setRefreshing(false);
     }
   }, [apiBaseUrl, includeSynthetic, sym]);
 
   useEffect(() => {
-    load();
+    load(false);
   }, [load]);
 
   const toggleWatch = async () => {
@@ -68,7 +72,7 @@ export default function TickerDetailScreen() {
     }
   };
 
-  if (loading) {
+  if (loading && !overview) {
     return (
       <View style={[styles.center, { backgroundColor: palette.background }]}>
         <ActivityIndicator color={palette.accent} />
@@ -93,6 +97,13 @@ export default function TickerDetailScreen() {
     <ScrollView
       style={[styles.container, { backgroundColor: palette.background }]}
       contentContainerStyle={styles.content}
+      refreshControl={
+        <RefreshControl
+          refreshing={refreshing}
+          onRefresh={() => load(true)}
+          tintColor={palette.accent}
+        />
+      }
     >
       <LiquidGlassSurface style={styles.card}>
         <View style={styles.headerRow}>

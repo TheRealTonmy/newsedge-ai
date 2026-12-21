@@ -25,10 +25,13 @@ async def health_check(session: AsyncSession = Depends(get_db_session)) -> dict[
 
     redis_status = "ok"
     stream_depths: dict[str, int] = {}
+    discord_ready = settings.discord_configured
     try:
         redis = get_redis_client()
         await redis.ping()
         stream_depths = await get_stream_depths(redis)
+        if not discord_ready:
+            discord_ready = bool(await redis.hget("discord:config", "webhook_url"))
     except Exception:
         redis_status = "error"
 
@@ -55,5 +58,5 @@ async def health_check(session: AsyncSession = Depends(get_db_session)) -> dict[
             "openai_configured": False,
         },
         "allow_synthetic_replay": settings.allow_synthetic_replay,
-        "discord_phase2_configured": bool(settings.discord_webhook_url),
+        "discord_phase2_configured": discord_ready,
     }

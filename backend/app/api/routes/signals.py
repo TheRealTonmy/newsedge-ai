@@ -216,21 +216,39 @@ async def signal_performance(
             if (entry_snap is not None and entry_snap.last_price is not None)
             else None
         )
+        # Look-ahead guard: reject entry snapshots timestamped > 30s AFTER signal creation
+        if entry_snap is not None and entry_price is not None:
+            entry_eff_ts = entry_snap.as_of_timestamp or entry_snap.captured_at
+            max_entry_ts = sig.created_at + timedelta(seconds=30)
+            if entry_eff_ts > max_entry_ts or entry_snap.captured_at > max_entry_ts:
+                entry_price = None
+
         maturity_cutoff = sig.created_at + timedelta(minutes=min_maturity_minutes)
 
-        later_snap: MarketSnapshot | None = None
+        # Post-signal stale/delayed-quote guard: BOTH captured_at and effective as_of_timestamp
+        # must be >= maturity_cutoff; pick the EARLIEST matured snapshot for consistent horizon.
+        matured_candidates: list[MarketSnapshot] = []
         for cand in snaps_by_symbol.get(sig.symbol, []):
             if cand.id == sig.market_snapshot_id:
                 continue
             if cand.is_synthetic != sig.is_synthetic:
                 continue
-            if cand.captured_at >= maturity_cutoff:
-                later_snap = cand
-                break
+            cand_eff_ts = cand.as_of_timestamp or cand.captured_at
+            if cand.captured_at >= maturity_cutoff and cand_eff_ts >= maturity_cutoff:
+                matured_candidates.append(cand)
+
+        later_snap: MarketSnapshot | None = (
+            min(matured_candidates, key=lambda c: c.as_of_timestamp or c.captured_at)
+            if matured_candidates
+            else None
+        )
 
         latest_price: float | None = None
         return_pct: float | None = None
         directional_correct: bool | None = None
+        estimated_cost_bps: float | None = None
+        net_return_pct: float | None = None
+        net_directional_correct: bool | None = None
         elapsed_min: int | None = None
         latest_freshness: str | None = None
 
@@ -251,6 +269,30 @@ async def signal_performance(
             elif sig.signal_type == "BEARISH":
                 directional_correct = return_pct < 0
 
+            # Round-trip spread + slippage cost model
+            spreads: list[float] = []
+            if entry_snap is not None and entry_snap.bid_ask_spread_pct is not None:
+                spreads.append(float(entry_snap.bid_ask_spread_pct))
+            if later_snap.bid_ask_spread_pct is not None:
+                spreads.append(float(later_snap.bid_ask_spread_pct))
+            if spreads:
+                avg_spread_pct = sum(spreads) / len(spreads)
+                estimated_cost_bps = round(max(10.0, (avg_spread_pct + 0.05) * 100.0), 1)
+            else:
+                entry_session = (entry_snap.market_session if entry_snap else None) or "regular"
+                estimated_cost_bps = 35.0 if entry_session != "regular" else 20.0
+
+            if sig.signal_type == "BUY":
+                directional_gross = return_pct
+            elif sig.signal_type == "BEARISH":
+                directional_gross = -return_pct
+            else:
+                directional_gross = return_pct
+
+            net_return_pct = round(directional_gross - (estimated_cost_bps / 100.0), 3)
+            if sig.signal_type in ("BUY", "BEARISH"):
+                net_directional_correct = net_return_pct > 0
+
         row = SignalOutcomeRow(
             signal_id=str(sig.id),
             symbol=sig.symbol,
@@ -262,6 +304,9 @@ async def signal_performance(
             latest_price=latest_price,
             return_pct=return_pct,
             directional_correct=directional_correct,
+            estimated_cost_bps=estimated_cost_bps,
+            net_return_pct=net_return_pct,
+            net_directional_correct=net_directional_correct,
             elapsed_minutes=elapsed_min,
             status=row_status,  # type: ignore[arg-type]
             latest_data_freshness=latest_freshness,
@@ -279,7 +324,10 @@ async def signal_performance(
         eval_rows = [r for r in rows_for_v if r.status == "evaluated" and r.return_pct is not None]
         total_evaluated += len(eval_rows)
         returns = [r.return_pct for r in eval_rows if r.return_pct is not None]
+        net_returns = [r.net_return_pct for r in eval_rows if r.net_return_pct is not None]
+        costs = [r.estimated_cost_bps for r in eval_rows if r.estimated_cost_bps is not None]
         dir_rows = [r for r in eval_rows if r.directional_correct is not None]
+        net_dir_rows = [r for r in eval_rows if r.net_directional_correct is not None]
         hit_rate = (
             round(
                 (sum(1 for r in dir_rows if r.directional_correct) / len(dir_rows)) * 100.0,
@@ -288,6 +336,16 @@ async def signal_performance(
             if dir_rows
             else None
         )
+        net_hit_rate = (
+            round(
+                (sum(1 for r in net_dir_rows if r.net_directional_correct) / len(net_dir_rows))
+                * 100.0,
+                1,
+            )
+            if net_dir_rows
+            else None
+        )
+        avg_cost_bps = round(sum(costs) / len(costs), 1) if costs else 20.0
         by_verdict.append(
             VerdictPerformanceStats(
                 signal_type=verdict,  # type: ignore[arg-type]
@@ -296,6 +354,11 @@ async def signal_performance(
                 directional_hit_rate_pct=hit_rate,
                 avg_return_pct=round(sum(returns) / len(returns), 3) if returns else None,
                 median_return_pct=round(statistics.median(returns), 3) if returns else None,
+                avg_net_return_pct=(
+                    round(sum(net_returns) / len(net_returns), 3) if net_returns else None
+                ),
+                net_hit_rate_pct=net_hit_rate,
+                assumed_round_trip_cost_bps=avg_cost_bps,
             )
         )
 
@@ -305,6 +368,12 @@ async def signal_performance(
         "are computed strictly from recorded signal-time entry prices versus subsequent market "
         f"snapshots captured >= {min_maturity_minutes}m later."
     )
+    slippage_model_note = (
+        "Net returns deduct round-trip bid-ask spread crossing + 5 bps slippage (min 10 bps) "
+        "when L1 quotes are recorded, or 20 bps (regular session) / 35 bps (extended hours) "
+        "on free OHLCV feeds. Look-ahead guard rejects post-dated entries and stale/delayed exit quotes. "
+        "Observational results make zero profitability claims."
+    )
     return SignalPerformanceResponse(
         include_synthetic=include_synthetic,
         total_signals=len(recent_outcomes),
@@ -313,6 +382,8 @@ async def signal_performance(
         by_verdict=by_verdict,
         recent_outcomes=recent_outcomes,
         methodology_note=methodology_note,
+        look_ahead_guard_enforced=True,
+        slippage_model_note=slippage_model_note,
         advisory_only=True,
     )
 

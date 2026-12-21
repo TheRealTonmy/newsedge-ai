@@ -46,6 +46,7 @@ from app.services.ai.base import AIAnalysisInput, AIQuotaDeferredError
 from app.services.ai.catalyst_analyzer import CatalystAnalyzer
 from app.services.market.massive_client import build_synthetic_snapshot
 from app.services.market.router import MarketDataRouter
+from app.services.notifications.discord_dispatcher import DiscordDispatcher
 from app.services.notifications.push_dispatcher import PushDispatcher
 from app.services.processing.deduplicator import NewsDeduplicator
 from app.services.processing.ticker_extractor import AMBIGUOUS_SYMBOLS, TickerExtractor
@@ -78,7 +79,7 @@ class StreamPipeline:
     Stage 2: stream:news:deduped      -> cg:enrich -> MarketDataRouter       -> PostgreSQL + stream:news:enriched
     Stage 3: stream:news:enriched     -> cg:signal -> Batched Gemini/AI + 6-Gate Engine -> PostgreSQL + Pub/Sub + stream:signals:generated
                                                       (Quota-exhausted items queued in Redis queue:ai:deferred — ZERO paid fallback!)
-    Stage 4: stream:signals:generated -> cg:notify -> Expo/APNs Push Dispatcher
+    Stage 4: stream:signals:generated -> cg:notify -> Expo/APNs Push + Phase 2 Discord Webhook Dispatcher
     """
 
     def __init__(
@@ -88,6 +89,7 @@ class StreamPipeline:
         catalyst_analyzer: CatalystAnalyzer | None = None,
         signal_engine: SignalEngine | None = None,
         push_dispatcher: PushDispatcher | None = None,
+        discord_dispatcher: DiscordDispatcher | None = None,
     ) -> None:
         self.settings = settings
         self.deduplicator = NewsDeduplicator()
@@ -95,6 +97,7 @@ class StreamPipeline:
         self.catalyst_analyzer = catalyst_analyzer or CatalystAnalyzer(settings)
         self.signal_engine = signal_engine or SignalEngine()
         self.push_dispatcher = push_dispatcher or PushDispatcher(settings)
+        self.discord_dispatcher = discord_dispatcher or DiscordDispatcher(settings)
         self._cached_extractor: TickerExtractor | None = None
         self._extractor_cached_at: float = 0.0
         self._extractor_ttl_seconds: float = 300.0
@@ -240,7 +243,11 @@ class StreamPipeline:
             counts["signals_generated"] += gen_count
             counts["ai_deferred"] += def_count
 
-        # Stage 4: signals -> push notifications
+        # Stage 4: signals -> push notifications & Phase 2 Discord alerts
+        try:
+            await self.discord_dispatcher.drain_retry_queue(redis)
+        except Exception as exc:
+            logger.warning("Discord retry queue drain error: %s", exc)
         while True:
             batch = await xreadgroup_events(
                 redis, STREAM_SIGNALS_GENERATED, CG_NOTIFY, consumer_name, count=25, block_ms=20
@@ -807,12 +814,22 @@ class StreamPipeline:
         signal = await session.get(TradingSignal, signal_id)
         if signal is None:
             return
+        headline = str(payload.get("headline", ""))
         await self.push_dispatcher.dispatch_signal(
             signal=signal,
-            headline=str(payload.get("headline", "")),
+            headline=headline,
             session=session,
             redis=redis,
         )
+        try:
+            await self.discord_dispatcher.dispatch_signal(
+                signal=signal,
+                headline=headline,
+                session=session,
+                redis=redis,
+            )
+        except Exception as exc:
+            logger.warning("Discord dispatch error for signal %s: %s", signal.id, exc)
 
 
 def _dec(value: float | None) -> Decimal | None:
