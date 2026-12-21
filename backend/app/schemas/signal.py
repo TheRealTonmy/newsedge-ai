@@ -30,9 +30,16 @@ PricedInAssessment = Literal[
 ]
 SignalType = Literal["BUY", "WATCH", "AVOID", "BEARISH"]
 ConfidenceTier = Literal["HIGH", "MEDIUM", "LOW"]
-
-
+RiskLevel = Literal["LOW", "MODERATE", "HIGH", "EXTREME"]
+TimeHorizon = Literal["INTRADAY", "SWING_1_5D", "MULTI_WEEK", "EVENT_DRIVEN"]
 UrgencyTier = Literal["IMMEDIATE", "HIGH", "STANDARD", "LOW_RECAP"]
+
+SCORING_METHODOLOGY_DOC = (
+    "6-Gate Deterministic Weighted Composite (0-100): Source Credibility 18% + "
+    "News Novelty 17% + Market Reaction/Anti-Chasing 20% + Volume/RVOL 15% + "
+    "Liquidity/Spread 15% + Risk/Dilution Guard 15%. BUY requires all 6 gates passed, "
+    "primary ticker role, materiality >= 72, and composite >= 75. No invented confidence percentages."
+)
 
 
 class CatalystExtraction(BaseModel):
@@ -56,6 +63,9 @@ class CatalystExtraction(BaseModel):
     has_going_concern_risk: bool = False
     key_facts: list[str] = Field(default_factory=list)
     risk_factors: list[str] = Field(default_factory=list)
+    bullish_arguments: list[str] = Field(default_factory=list)
+    bearish_arguments: list[str] = Field(default_factory=list)
+    invalidation_conditions: list[str] = Field(default_factory=list)
     reasoning_summary: str
     llm_confidence: float = Field(ge=0.0, le=1.0)
 
@@ -82,6 +92,8 @@ class SignalEvaluationResult(BaseModel):
     signal_type: SignalType
     composite_score: float = Field(ge=0.0, le=100.0)
     confidence_tier: ConfidenceTier
+    risk_level: RiskLevel
+    time_horizon: TimeHorizon
     credibility_score: float
     novelty_score: float
     reaction_score: float
@@ -91,6 +103,7 @@ class SignalEvaluationResult(BaseModel):
     gate_passed_all: bool
     gate_audit: dict[str, GateCheckResult]
     primary_reason: str
+    scoring_methodology: str = SCORING_METHODOLOGY_DOC
     advisory_only: bool = True
 
 
@@ -108,8 +121,11 @@ class TradingSignalOut(BaseModel):
     signal_type: SignalType
     composite_score: float
     confidence_tier: ConfidenceTier
+    risk_level: RiskLevel = "MODERATE"
+    time_horizon: TimeHorizon = "SWING_1_5D"
     catalyst_type: str
     catalyst_direction: str
+    priced_in_assessment: str = "FRESH_CATALYST"
     materiality_score: float
     sentiment_score: float = 0.0
     is_breaking_news: bool = True
@@ -129,6 +145,10 @@ class TradingSignalOut(BaseModel):
     reasoning_summary: str
     key_facts: list[str] = Field(default_factory=list)
     risk_factors: list[str] = Field(default_factory=list)
+    bullish_arguments: list[str] = Field(default_factory=list)
+    bearish_arguments: list[str] = Field(default_factory=list)
+    invalidation_conditions: list[str] = Field(default_factory=list)
+    scoring_methodology: str = SCORING_METHODOLOGY_DOC
     has_dilution_risk: bool = False
     has_regulatory_risk: bool = False
     has_going_concern_risk: bool = False
@@ -136,6 +156,11 @@ class TradingSignalOut(BaseModel):
     day_change_pct: Optional[float] = None
     price_move_5m_pct: Optional[float] = None
     price_move_30m_pct: Optional[float] = None
+    pre_news_price: Optional[float] = None
+    post_news_price_change_pct: Optional[float] = None
+    pre_news_volume_5m: Optional[int] = None
+    post_news_volume_5m: Optional[int] = None
+    post_news_volume_ratio: Optional[float] = None
     rvol: Optional[float] = None
     bid_ask_spread_pct: Optional[float] = None
     avg_daily_dollar_volume_20d: Optional[float] = None
@@ -155,3 +180,42 @@ class SignalListResponse(BaseModel):
     items: list[TradingSignalOut]
     total: int
     include_synthetic: bool
+
+
+class VerdictPerformanceStats(BaseModel):
+    signal_type: SignalType
+    total_count: int
+    evaluated_count: int
+    directional_hit_rate_pct: Optional[float] = None
+    avg_return_pct: Optional[float] = None
+    median_return_pct: Optional[float] = None
+
+
+class SignalOutcomeRow(BaseModel):
+    signal_id: str
+    symbol: str
+    signal_type: SignalType
+    composite_score: float
+    risk_level: RiskLevel
+    time_horizon: TimeHorizon
+    entry_price: Optional[float] = None
+    latest_price: Optional[float] = None
+    return_pct: Optional[float] = None
+    directional_correct: Optional[bool] = None
+    elapsed_minutes: Optional[int] = None
+    status: Literal["evaluated", "awaiting_post_snapshot", "no_entry_price"]
+    latest_data_freshness: Optional[str] = None
+    is_synthetic: bool = False
+    data_source_label: Optional[str] = None
+    created_at: datetime
+
+
+class SignalPerformanceResponse(BaseModel):
+    include_synthetic: bool
+    total_signals: int
+    evaluated_signals: int
+    min_maturity_minutes: int
+    by_verdict: list[VerdictPerformanceStats]
+    recent_outcomes: list[SignalOutcomeRow]
+    methodology_note: str
+    advisory_only: bool = True

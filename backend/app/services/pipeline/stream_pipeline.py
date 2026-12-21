@@ -306,11 +306,22 @@ class StreamPipeline:
         symbol = str(payload["symbol"]).upper()
         is_syn = bool(payload.get("is_synthetic", False))
 
+        article_row = await session.get(NewsArticle, article_id)
+        ref_time = article_row.published_at if article_row is not None else None
+
         snapshot_data: MarketSnapshotData | None = None
         if is_syn and payload.get("synthetic_snapshot"):
             snapshot_data = build_synthetic_snapshot(symbol, payload["synthetic_snapshot"])
         else:
-            snapshot_data = await self.market_client.fetch_ticker_snapshot(symbol, redis=redis)
+            try:
+                snapshot_data = await self.market_client.fetch_ticker_snapshot(
+                    symbol, redis=redis, reference_time=ref_time
+                )
+            except TypeError:
+                # Backward-compatible with custom test doubles omitting reference_time
+                snapshot_data = await self.market_client.fetch_ticker_snapshot(
+                    symbol, redis=redis
+                )
 
         snapshot_id: str | None = None
         if snapshot_data is not None:
@@ -338,6 +349,11 @@ class StreamPipeline:
                 price_move_5m_pct=snapshot_data.price_move_5m_pct,
                 price_move_30m_pct=snapshot_data.price_move_30m_pct,
                 day_change_pct=snapshot_data.day_change_pct,
+                pre_news_price=_dec(snapshot_data.pre_news_price),
+                post_news_price_change_pct=snapshot_data.post_news_price_change_pct,
+                pre_news_volume_5m=snapshot_data.pre_news_volume_5m,
+                post_news_volume_5m=snapshot_data.post_news_volume_5m,
+                post_news_volume_ratio=snapshot_data.post_news_volume_ratio,
                 data_freshness=snapshot_data.data_freshness,
                 delay_minutes=snapshot_data.delay_minutes,
                 as_of_timestamp=snapshot_data.as_of_timestamp,
@@ -511,6 +527,9 @@ class StreamPipeline:
             has_going_concern_risk=catalyst_ext.has_going_concern_risk,
             key_facts=catalyst_ext.key_facts,
             risk_factors=catalyst_ext.risk_factors,
+            bullish_arguments=catalyst_ext.bullish_arguments,
+            bearish_arguments=catalyst_ext.bearish_arguments,
+            invalidation_conditions=catalyst_ext.invalidation_conditions,
             reasoning_summary=catalyst_ext.reasoning_summary,
             llm_confidence=catalyst_ext.llm_confidence,
             sentiment_score=catalyst_ext.sentiment_score,
@@ -545,6 +564,8 @@ class StreamPipeline:
             signal_type=eval_res.signal_type,
             composite_score=eval_res.composite_score,
             confidence_tier=eval_res.confidence_tier,
+            risk_level=eval_res.risk_level,
+            time_horizon=eval_res.time_horizon,
             credibility_score=eval_res.credibility_score,
             novelty_score=eval_res.novelty_score,
             reaction_score=eval_res.reaction_score,
@@ -577,8 +598,11 @@ class StreamPipeline:
             signal_type=eval_res.signal_type,
             composite_score=eval_res.composite_score,
             confidence_tier=eval_res.confidence_tier,
+            risk_level=eval_res.risk_level,
+            time_horizon=eval_res.time_horizon,
             catalyst_type=catalyst_ext.catalyst_type,
             catalyst_direction=catalyst_ext.direction,
+            priced_in_assessment=catalyst_ext.priced_in_assessment,
             materiality_score=catalyst_ext.materiality_score,
             sentiment_score=catalyst_ext.sentiment_score,
             is_breaking_news=catalyst_ext.is_breaking_news,
@@ -598,6 +622,9 @@ class StreamPipeline:
             reasoning_summary=catalyst_ext.reasoning_summary,
             key_facts=catalyst_ext.key_facts,
             risk_factors=catalyst_ext.risk_factors,
+            bullish_arguments=catalyst_ext.bullish_arguments,
+            bearish_arguments=catalyst_ext.bearish_arguments,
+            invalidation_conditions=catalyst_ext.invalidation_conditions,
             has_dilution_risk=catalyst_ext.has_dilution_risk,
             has_regulatory_risk=catalyst_ext.has_regulatory_risk,
             has_going_concern_risk=catalyst_ext.has_going_concern_risk,
@@ -605,6 +632,15 @@ class StreamPipeline:
             day_change_pct=snapshot_data.day_change_pct if snapshot_data else None,
             price_move_5m_pct=snapshot_data.price_move_5m_pct if snapshot_data else None,
             price_move_30m_pct=snapshot_data.price_move_30m_pct if snapshot_data else None,
+            pre_news_price=snapshot_data.pre_news_price if snapshot_data else None,
+            post_news_price_change_pct=(
+                snapshot_data.post_news_price_change_pct if snapshot_data else None
+            ),
+            pre_news_volume_5m=snapshot_data.pre_news_volume_5m if snapshot_data else None,
+            post_news_volume_5m=snapshot_data.post_news_volume_5m if snapshot_data else None,
+            post_news_volume_ratio=(
+                snapshot_data.post_news_volume_ratio if snapshot_data else None
+            ),
             rvol=snapshot_data.rvol if snapshot_data else None,
             bid_ask_spread_pct=snapshot_data.bid_ask_spread_pct if snapshot_data else None,
             avg_daily_dollar_volume_20d=(

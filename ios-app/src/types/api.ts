@@ -1,5 +1,7 @@
 export type SignalType = 'BUY' | 'WATCH' | 'AVOID' | 'BEARISH';
 export type ConfidenceTier = 'HIGH' | 'MEDIUM' | 'LOW';
+export type RiskLevel = 'LOW' | 'MODERATE' | 'HIGH' | 'EXTREME';
+export type TimeHorizon = 'INTRADAY' | 'SWING_1_5D' | 'MULTI_WEEK' | 'EVENT_DRIVEN';
 
 export interface GateCheckResult {
   gate: string;
@@ -24,8 +26,11 @@ export interface TradingSignal {
   signal_type: SignalType;
   composite_score: number;
   confidence_tier: ConfidenceTier;
+  risk_level?: RiskLevel;
+  time_horizon?: TimeHorizon;
   catalyst_type: string;
   catalyst_direction: string;
+  priced_in_assessment?: string;
   materiality_score: number;
   sentiment_score?: number;
   is_breaking_news?: boolean;
@@ -45,6 +50,10 @@ export interface TradingSignal {
   reasoning_summary: string;
   key_facts: string[];
   risk_factors: string[];
+  bullish_arguments?: string[];
+  bearish_arguments?: string[];
+  invalidation_conditions?: string[];
+  scoring_methodology?: string;
   has_dilution_risk: boolean;
   has_regulatory_risk: boolean;
   has_going_concern_risk: boolean;
@@ -52,6 +61,11 @@ export interface TradingSignal {
   day_change_pct: number | null;
   price_move_5m_pct: number | null;
   price_move_30m_pct: number | null;
+  pre_news_price?: number | null;
+  post_news_price_change_pct?: number | null;
+  pre_news_volume_5m?: number | null;
+  post_news_volume_5m?: number | null;
+  post_news_volume_ratio?: number | null;
   rvol: number | null;
   bid_ask_spread_pct: number | null;
   avg_daily_dollar_volume_20d: number | null;
@@ -229,6 +243,7 @@ export interface NotificationPreferences {
   ios_version: string | null;
   min_signal_score: number;
   signal_types: SignalType[];
+  alert_tickers?: string[];
   watchlist_only: boolean;
   quiet_hours_start: number | null;
   quiet_hours_end: number | null;
@@ -245,4 +260,43 @@ export interface NotificationDelivery {
   provider_ticket_id: string | null;
   error_message: string | null;
   sent_at: string;
+}
+
+export interface VerdictPerformanceStats {
+  signal_type: SignalType;
+  total_count: number;
+  evaluated_count: number;
+  directional_hit_rate_pct: number | null;
+  avg_return_pct: number | null;
+  median_return_pct: number | null;
+}
+
+export interface SignalOutcomeRow {
+  signal_id: string;
+  symbol: string;
+  signal_type: SignalType;
+  composite_score: number;
+  risk_level: RiskLevel;
+  time_horizon: TimeHorizon;
+  entry_price: number | null;
+  latest_price: number | null;
+  return_pct: number | null;
+  directional_correct: boolean | null;
+  elapsed_minutes: number | null;
+  status: 'evaluated' | 'awaiting_post_snapshot' | 'no_entry_price';
+  latest_data_freshness: string | null;
+  is_synthetic: boolean;
+  data_source_label: string | null;
+  created_at: string;
+}
+
+export interface SignalPerformanceResponse {
+  include_synthetic: boolean;
+  total_signals: number;
+  evaluated_signals: number;
+  min_maturity_minutes: number;
+  by_verdict: VerdictPerformanceStats[];
+  recent_outcomes: SignalOutcomeRow[];
+  methodology_note: string;
+  advisory_only: boolean;
 }

@@ -19,6 +19,7 @@ class NotificationPreferencesUpdate(BaseModel):
     device_id: str = Field(min_length=4, max_length=128)
     min_signal_score: Optional[float] = Field(default=None, ge=0.0, le=100.0)
     signal_types: Optional[list[SignalTypeFilter]] = None
+    alert_tickers: Optional[list[str]] = None
     watchlist_only: Optional[bool] = None
     quiet_hours_start: Optional[int] = Field(default=None, ge=0, le=23)
     quiet_hours_end: Optional[int] = Field(default=None, ge=0, le=23)
@@ -32,6 +33,7 @@ class DevicePreferencesOut(BaseModel):
     ios_version: Optional[str] = None
     min_signal_score: float
     signal_types: list[str]
+    alert_tickers: list[str] = Field(default_factory=list)
     watchlist_only: bool
     quiet_hours_start: Optional[int] = None
     quiet_hours_end: Optional[int] = None

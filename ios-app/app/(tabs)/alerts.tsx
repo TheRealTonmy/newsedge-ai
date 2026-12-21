@@ -5,6 +5,7 @@ import {
   StyleSheet,
   Switch,
   Text,
+  TextInput,
   View,
 } from 'react-native';
 import * as Haptics from 'expo-haptics';
@@ -25,6 +26,8 @@ export default function AlertsScreen() {
 
   const [permissionStatus, setPermissionStatus] = useState<string>('Not registered');
   const [selectedTypes, setSelectedTypes] = useState<SignalType[]>(['BUY', 'BEARISH']);
+  const [alertTickers, setAlertTickers] = useState<string[]>([]);
+  const [tickerDraft, setTickerDraft] = useState('');
   const [minScore, setMinScore] = useState<number>(75);
   const [watchlistOnly, setWatchlistOnly] = useState(false);
   const [quietHours, setQuietHours] = useState(false);
@@ -48,11 +51,12 @@ export default function AlertsScreen() {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => undefined);
     const result = await requestNativePushPermissions();
     try {
-      await apiClient.registerDevice(apiBaseUrl, {
+      const prefs = await apiClient.registerDevice(apiBaseUrl, {
         device_id: deviceId,
         expo_push_token: result.expoPushToken,
         ios_version: result.iosVersion,
       });
+      if (prefs.alert_tickers) setAlertTickers(prefs.alert_tickers);
       setPermissionStatus(
         result.granted
           ? result.expoPushToken
@@ -67,6 +71,7 @@ export default function AlertsScreen() {
 
   const syncPrefs = async (next: {
     signal_types?: SignalType[];
+    alert_tickers?: string[];
     min_signal_score?: number;
     watchlist_only?: boolean;
     quiet_hours_start?: number | null;
@@ -89,6 +94,24 @@ export default function AlertsScreen() {
       : [...selectedTypes, type];
     setSelectedTypes(next);
     syncPrefs({ signal_types: next });
+  };
+
+  const addAlertTicker = () => {
+    const clean = tickerDraft.trim().toUpperCase().replace(/[^A-Z0-9.-]/g, '');
+    if (!clean || alertTickers.includes(clean)) {
+      setTickerDraft('');
+      return;
+    }
+    const next = [...alertTickers, clean].sort();
+    setAlertTickers(next);
+    setTickerDraft('');
+    syncPrefs({ alert_tickers: next });
+  };
+
+  const removeAlertTicker = (sym: string) => {
+    const next = alertTickers.filter((t) => t !== sym);
+    setAlertTickers(next);
+    syncPrefs({ alert_tickers: next });
   };
 
   return (
@@ -117,7 +140,7 @@ export default function AlertsScreen() {
 
       <LiquidGlassSurface style={styles.card}>
         <Text style={[styles.cardTitle, { color: palette.textPrimary }]}>
-          Signal Types
+          Signal Verdicts
         </Text>
         <View style={styles.chipRow}>
           {ALL_TYPES.map((type) => {
@@ -180,6 +203,69 @@ export default function AlertsScreen() {
             );
           })}
         </View>
+
+        <Text style={[styles.sectionSub, { color: palette.textPrimary }]}>
+          Specific Alert Tickers (Optional)
+        </Text>
+        <View style={{ flexDirection: 'row', gap: 8, marginBottom: 10 }}>
+          <TextInput
+            value={tickerDraft}
+            onChangeText={setTickerDraft}
+            onSubmitEditing={addAlertTicker}
+            placeholder="Add ticker (e.g. NVDA)"
+            placeholderTextColor={palette.textTertiary}
+            autoCapitalize="characters"
+            style={{
+              flex: 1,
+              borderRadius: 10,
+              borderWidth: StyleSheet.hairlineWidth,
+              borderColor: palette.surfaceBorder,
+              backgroundColor: palette.surfaceOpaque,
+              color: palette.textPrimary,
+              paddingHorizontal: 12,
+              paddingVertical: 8,
+              fontSize: 13,
+            }}
+          />
+          <Pressable
+            onPress={addAlertTicker}
+            style={[
+              styles.chip,
+              {
+                backgroundColor: palette.accent,
+                borderColor: palette.accent,
+                justifyContent: 'center',
+              },
+            ]}
+          >
+            <Text style={[styles.chipText, { color: '#FFFFFF' }]}>Add</Text>
+          </Pressable>
+        </View>
+        {alertTickers.length > 0 ? (
+          <View style={styles.chipRow}>
+            {alertTickers.map((sym) => (
+              <Pressable
+                key={sym}
+                onPress={() => removeAlertTicker(sym)}
+                style={[
+                  styles.chip,
+                  {
+                    backgroundColor: palette.surfaceElevated,
+                    borderColor: palette.accent,
+                  },
+                ]}
+              >
+                <Text style={[styles.chipText, { color: palette.accent }]}>
+                  ${sym} ×
+                </Text>
+              </Pressable>
+            ))}
+          </View>
+        ) : (
+          <Text style={[styles.cardBody, { color: palette.textTertiary }]}>
+            Leave empty to receive alerts for all tickers matching your verdict and score thresholds.
+          </Text>
+        )}
 
         <ToggleRow
           label="Watchlist Tickers Only"

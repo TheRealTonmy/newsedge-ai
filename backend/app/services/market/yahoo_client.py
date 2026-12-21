@@ -9,7 +9,11 @@ import redis.asyncio as aioredis
 
 from app.core.config import Settings
 from app.schemas.market import MarketSnapshotData
-from app.services.market.base import BaseMarketDataProvider, classify_snapshot_freshness
+from app.services.market.base import (
+    BaseMarketDataProvider,
+    classify_snapshot_freshness,
+    compute_pre_post_news_reaction,
+)
 from app.services.market.massive_client import (
     compute_atr_14,
     compute_pct_change,
@@ -66,6 +70,7 @@ class YahooFinanceMarketProvider(BaseMarketDataProvider):
         symbol: str,
         redis: aioredis.Redis | None = None,
         now_utc: datetime | None = None,
+        reference_time: datetime | None = None,
     ) -> MarketSnapshotData | None:
         if not self.is_configured:
             return None
@@ -171,6 +176,10 @@ class YahooFinanceMarketProvider(BaseMarketDataProvider):
             ref_30_idx = max(0, len(valid_bars) - 30)
             price_move_30m_pct = compute_pct_change(last_price, valid_bars[ref_30_idx]["c"])
 
+        pre_px, post_chg, pre_v5, post_v5, post_vr = compute_pre_post_news_reaction(
+            valid_bars, reference_time, last_price
+        )
+
         market_session, elapsed_min = determine_market_session(ref_now)
         rvol: float | None = None
         if day_volume is not None and avg_daily_vol_20d and avg_daily_vol_20d > 0:
@@ -215,6 +224,11 @@ class YahooFinanceMarketProvider(BaseMarketDataProvider):
             price_move_5m_pct=price_move_5m_pct,
             price_move_30m_pct=price_move_30m_pct,
             day_change_pct=day_change_pct,
+            pre_news_price=pre_px,
+            post_news_price_change_pct=post_chg,
+            pre_news_volume_5m=pre_v5,
+            post_news_volume_5m=post_v5,
+            post_news_volume_ratio=post_vr,
             data_freshness=freshness,
             delay_minutes=delay_min,
             as_of_timestamp=as_of_ts,

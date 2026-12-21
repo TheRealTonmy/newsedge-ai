@@ -76,6 +76,7 @@ class CnbcQuoteMarketProvider(BaseMarketDataProvider):
         symbol: str,
         redis: aioredis.Redis | None = None,
         now_utc: datetime | None = None,
+        reference_time: datetime | None = None,
     ) -> MarketSnapshotData | None:
         if not self.is_configured:
             return None

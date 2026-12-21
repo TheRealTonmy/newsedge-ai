@@ -418,10 +418,62 @@ class SignalEngine:
             else ("MEDIUM" if composite >= 55.0 else "LOW")
         )
 
+        # Deterministic Risk Level (LOW / MODERATE / HIGH / EXTREME)
+        if (
+            illiquid_trap
+            or catalyst.has_going_concern_risk
+            or hard_chasing_avoid
+            or (catalyst.has_dilution_risk and catalyst.has_regulatory_risk)
+        ):
+            risk_level = "EXTREME"
+        elif (
+            has_severe_risk
+            or chasing_trap
+            or sell_the_news
+            or not g5_passed
+            or snapshot is None
+            or delayed_tape_block
+        ):
+            risk_level = "HIGH"
+        elif all_passed and composite >= 82.0 and liquidity_score >= 0.85:
+            risk_level = "LOW"
+        else:
+            risk_level = "MODERATE"
+
+        # Deterministic Time Horizon based on catalyst type & urgency
+        if catalyst.catalyst_type in (
+            "M_AND_A_TARGET",
+            "M_AND_A_ACQUIRER",
+            "FDA_APPROVAL",
+            "FDA_CRL_REJECTION",
+        ):
+            time_horizon = "EVENT_DRIVEN"
+        elif catalyst.catalyst_type in (
+            "DILUTION_OFFERING",
+            "SEC_LEGAL_PROBE",
+            "MACRO_SECTOR",
+        ):
+            time_horizon = "MULTI_WEEK"
+        elif catalyst.catalyst_type in (
+            "EARNINGS_BEAT_RAISE",
+            "EARNINGS_MISS_CUT",
+            "GUIDANCE_UPGRADE",
+            "GUIDANCE_DOWNGRADE",
+        ):
+            time_horizon = "SWING_1_5D"
+        else:
+            time_horizon = (
+                "INTRADAY"
+                if catalyst.urgency_tier in ("IMMEDIATE", "HIGH")
+                else "SWING_1_5D"
+            )
+
         return SignalEvaluationResult(
             signal_type=signal_type,
             composite_score=composite,
             confidence_tier=confidence_tier,
+            risk_level=risk_level,
+            time_horizon=time_horizon,
             credibility_score=round(cred_score, 4),
             novelty_score=round(nov_score, 4),
             reaction_score=round(reaction_score, 4),

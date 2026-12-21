@@ -80,14 +80,20 @@ class PushDispatcher:
             ):
                 continue
 
-            if device.watchlist_only:
-                watched = await session.execute(
-                    select(WatchlistItem.symbol).where(
-                        WatchlistItem.device_id == device.device_id,
-                        WatchlistItem.symbol == signal.symbol,
+            configured_tickers = {
+                t.upper().strip() for t in (device.alert_tickers or []) if t and t.strip()
+            }
+            if configured_tickers or device.watchlist_only:
+                matched_symbol = signal.symbol.upper() in configured_tickers
+                if not matched_symbol and device.watchlist_only:
+                    watched = await session.execute(
+                        select(WatchlistItem.symbol).where(
+                            WatchlistItem.device_id == device.device_id,
+                            WatchlistItem.symbol == signal.symbol,
+                        )
                     )
-                )
-                if watched.scalar_one_or_none() is None:
+                    matched_symbol = watched.scalar_one_or_none() is not None
+                if not matched_symbol:
                     continue
 
             cooldown_key = (

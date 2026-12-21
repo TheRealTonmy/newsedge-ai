@@ -50,6 +50,7 @@ class MarketDataRouter:
         symbol: str,
         redis: aioredis.Redis | None = None,
         now_utc: datetime | None = None,
+        reference_time: datetime | None = None,
     ) -> MarketSnapshotData | None:
         sym = symbol.upper().strip()
         ref_now = now_utc or datetime.now(timezone.utc)
@@ -79,7 +80,7 @@ class MarketDataRouter:
             prov_id = getattr(provider, "provider_id", "massive")
             try:
                 snap = await provider.fetch_ticker_snapshot(
-                    sym, redis=None, now_utc=ref_now
+                    sym, redis=None, now_utc=ref_now, reference_time=reference_time
                 )
                 if snap is not None:
                     if redis is not None:

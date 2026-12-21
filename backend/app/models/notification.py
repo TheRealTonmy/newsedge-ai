@@ -32,6 +32,9 @@ class DevicePushToken(Base):
     signal_types: Mapped[list[str]] = mapped_column(
         JSONB, nullable=False, default=lambda: ["BUY", "BEARISH"]
     )
+    alert_tickers: Mapped[list[str]] = mapped_column(
+        JSONB, nullable=False, default=list
+    )
     watchlist_only: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     quiet_hours_start: Mapped[int | None] = mapped_column(Integer, nullable=True)
     quiet_hours_end: Mapped[int | None] = mapped_column(Integer, nullable=True)

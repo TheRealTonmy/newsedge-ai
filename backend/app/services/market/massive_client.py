@@ -12,6 +12,7 @@ import redis.asyncio as aioredis
 from app.core.config import Settings
 from app.schemas.market import MarketSession, MarketSnapshotData
 from app.schemas.news import SYNTHETIC_DATA_LABEL
+from app.services.market.base import compute_pre_post_news_reaction
 
 logger = logging.getLogger(__name__)
 _ET = ZoneInfo("America/New_York")
@@ -91,6 +92,11 @@ def build_synthetic_snapshot(symbol: str, data: dict[str, Any]) -> MarketSnapsho
         price_move_5m_pct=data.get("price_move_5m_pct"),
         price_move_30m_pct=data.get("price_move_30m_pct"),
         day_change_pct=data.get("day_change_pct"),
+        pre_news_price=data.get("pre_news_price"),
+        post_news_price_change_pct=data.get("post_news_price_change_pct"),
+        pre_news_volume_5m=data.get("pre_news_volume_5m"),
+        post_news_volume_5m=data.get("post_news_volume_5m"),
+        post_news_volume_ratio=data.get("post_news_volume_ratio"),
         data_freshness="synthetic",
         delay_minutes=0,
         as_of_timestamp=datetime.now(timezone.utc),
@@ -130,6 +136,7 @@ class MassiveMarketDataClient:
         symbol: str,
         redis: aioredis.Redis | None = None,
         now_utc: datetime | None = None,
+        reference_time: datetime | None = None,
     ) -> MarketSnapshotData | None:
         sym = symbol.upper().strip()
         if not self.is_configured:
@@ -246,6 +253,19 @@ class MassiveMarketDataClient:
         if day_change_pct is None:
             day_change_pct = compute_pct_change(last_price, prev_close)
 
+        norm_min_bars = [
+            {
+                "ts": float(b.get("t", 0.0)) / 1000.0,
+                "c": float(b.get("c", 0.0)),
+                "v": float(b.get("v", 0.0)),
+            }
+            for b in min_bars
+            if b.get("t") is not None and b.get("c") is not None
+        ]
+        pre_px, post_chg, pre_v5, post_v5, post_vr = compute_pre_post_news_reaction(
+            norm_min_bars, reference_time, last_price
+        )
+
         snapshot = MarketSnapshotData(
             symbol=sym,
             provider="massive",
@@ -269,6 +289,11 @@ class MassiveMarketDataClient:
             price_move_5m_pct=price_move_5m_pct,
             price_move_30m_pct=price_move_30m_pct,
             day_change_pct=day_change_pct,
+            pre_news_price=pre_px,
+            post_news_price_change_pct=post_chg,
+            pre_news_volume_5m=pre_v5,
+            post_news_volume_5m=post_v5,
+            post_news_volume_ratio=post_vr,
             is_synthetic=False,
             data_source_label=None,
         )

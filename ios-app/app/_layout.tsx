@@ -107,6 +107,10 @@ export default function RootLayout() {
           name="ticker/[symbol]"
           options={{ title: 'Ticker Intelligence', headerBackTitle: 'Back' }}
         />
+        <Stack.Screen
+          name="performance"
+          options={{ title: 'Signal Performance', headerBackTitle: 'Signals' }}
+        />
       </Stack>
     </SafeAreaProvider>
   );

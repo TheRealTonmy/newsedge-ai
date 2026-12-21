@@ -54,6 +54,11 @@ def build_synthetic_replay_suite(run_id: str | None = None) -> list[RawNewsEvent
                 "price_move_5m_pct": 2.1,
                 "price_move_30m_pct": 3.4,
                 "day_change_pct": 3.41,
+                "pre_news_price": 144.80,
+                "post_news_price_change_pct": 2.5552,
+                "pre_news_volume_5m": 820_000,
+                "post_news_volume_5m": 2_950_000,
+                "post_news_volume_ratio": 3.598,
             },
             synthetic_catalyst_hint={
                 "catalyst_type": "EARNINGS_BEAT_RAISE",
@@ -69,6 +74,17 @@ def build_synthetic_replay_suite(run_id: str | None = None) -> list[RawNewsEvent
                 ],
                 "risk_factors": [
                     "[SYNTHETIC] High valuation multiple sensitivity",
+                ],
+                "bullish_arguments": [
+                    "[SYNTHETIC] Fresh beat-and-raise from Tier-1 wire with 3.6x post-news volume surge",
+                    "[SYNTHETIC] Tight 0.027% spread on $5B 20d dollar volume supports institutional participation",
+                ],
+                "bearish_arguments": [
+                    "[SYNTHETIC] Elevated valuation multiple leaves little room for supply-chain delays",
+                ],
+                "invalidation_conditions": [
+                    "[SYNTHETIC] Loss of intraday VWAP ($146.40) on heavy selling volume",
+                    "[SYNTHETIC] Reversal below pre-news price ($144.80)",
                 ],
                 "reasoning_summary": "Synthetic Tier-1 fresh earnings beat and guidance raise verified against liquid market tape and elevated RVOL.",
                 "llm_confidence": 0.94,

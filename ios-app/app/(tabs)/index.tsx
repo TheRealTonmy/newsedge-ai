@@ -68,9 +68,25 @@ export default function LiveSignalsScreen() {
           ok={wsStatus === 'connected'}
           muted={wsStatus === 'connecting'}
         />
-        <Text style={[styles.countText, { color: palette.textTertiary }]}>
-          {filtered.length} signals
-        </Text>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+          <Pressable
+            onPress={() => router.push('/performance')}
+            style={[
+              styles.filterChip,
+              {
+                paddingHorizontal: 10,
+                paddingVertical: 4,
+                backgroundColor: palette.surfaceOpaque,
+                borderColor: palette.surfaceBorder,
+              },
+            ]}
+          >
+            <Text style={[styles.filterText, { color: palette.accent }]}>Performance</Text>
+          </Pressable>
+          <Text style={[styles.countText, { color: palette.textTertiary }]}>
+            {filtered.length} signals
+          </Text>
+        </View>
       </View>
 
       {includeSynthetic && (

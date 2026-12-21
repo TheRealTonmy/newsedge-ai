@@ -4,6 +4,7 @@ import {
   NewsArticle,
   NotificationDelivery,
   NotificationPreferences,
+  SignalPerformanceResponse,
   SignalType,
   TickerItem,
   TickerOverview,
@@ -64,6 +65,18 @@ export const apiClient = {
         symbol: params.symbol,
         include_synthetic: params.includeSynthetic,
         limit: params.limit ?? 50,
+      })
+    );
+  },
+
+  getSignalPerformance(
+    baseUrl: string,
+    params: { includeSynthetic: boolean; minMaturityMinutes?: number }
+  ): Promise<SignalPerformanceResponse> {
+    return requestJson<SignalPerformanceResponse>(
+      buildUrl(baseUrl, '/api/v1/signals/performance', {
+        include_synthetic: params.includeSynthetic,
+        min_maturity_minutes: params.minMaturityMinutes ?? 5,
       })
     );
   },

@@ -26,6 +26,7 @@ def _serialize_device(dev: DevicePushToken) -> DevicePreferencesOut:
         ios_version=dev.ios_version,
         min_signal_score=dev.min_signal_score,
         signal_types=list(dev.signal_types or []),
+        alert_tickers=list(dev.alert_tickers or []),
         watchlist_only=dev.watchlist_only,
         quiet_hours_start=dev.quiet_hours_start,
         quiet_hours_end=dev.quiet_hours_end,
@@ -88,6 +89,9 @@ async def update_preferences(
         device.min_signal_score = body.min_signal_score
     if body.signal_types is not None:
         device.signal_types = list(body.signal_types)
+    if body.alert_tickers is not None:
+        cleaned = sorted({t.upper().strip() for t in body.alert_tickers if t and t.strip()})
+        device.alert_tickers = cleaned[:50]
     if body.watchlist_only is not None:
         device.watchlist_only = body.watchlist_only
     if body.quiet_hours_start is not None:

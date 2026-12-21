@@ -32,6 +32,11 @@ class MarketSnapshotData(BaseModel):
     price_move_5m_pct: Optional[float] = None
     price_move_30m_pct: Optional[float] = None
     day_change_pct: Optional[float] = None
+    pre_news_price: Optional[float] = None
+    post_news_price_change_pct: Optional[float] = None
+    pre_news_volume_5m: Optional[int] = None
+    post_news_volume_5m: Optional[int] = None
+    post_news_volume_ratio: Optional[float] = None
     data_freshness: DataFreshness = "real_time"
     delay_minutes: int = 0
     as_of_timestamp: Optional[datetime] = None

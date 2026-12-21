@@ -85,6 +85,21 @@ export default function SignalDetailScreen() {
         <Text style={[styles.reason, { color: palette.textSecondary }]}>
           {signal.primary_reason}
         </Text>
+        <View style={styles.flagRow}>
+          <MetaChip label="Risk" value={signal.risk_level || 'MODERATE'} palette={palette} />
+          <MetaChip
+            label="Horizon"
+            value={(signal.time_horizon || 'SWING_1_5D').replace(/_/g, ' ')}
+            palette={palette}
+          />
+          {signal.priced_in_assessment ? (
+            <MetaChip
+              label="Priced-In"
+              value={signal.priced_in_assessment.replace(/_/g, ' ')}
+              palette={palette}
+            />
+          ) : null}
+        </View>
       </LiquidGlassSurface>
 
       <GateAuditPanel gateAudit={signal.gate_audit} />
@@ -104,9 +119,12 @@ export default function SignalDetailScreen() {
         <View style={styles.grid}>
           <SnapshotCell label="Last Price" value={signal.last_price !== null ? `$${signal.last_price.toFixed(2)}` : '—'} palette={palette} />
           <SnapshotCell label="Day Change" value={signal.day_change_pct !== null ? `${signal.day_change_pct >= 0 ? '+' : ''}${signal.day_change_pct.toFixed(2)}%` : '—'} palette={palette} />
+          <SnapshotCell label="Pre-News Price" value={signal.pre_news_price != null ? `$${signal.pre_news_price.toFixed(2)}` : '—'} palette={palette} />
+          <SnapshotCell label="Post-News Δ" value={signal.post_news_price_change_pct != null ? `${signal.post_news_price_change_pct >= 0 ? '+' : ''}${signal.post_news_price_change_pct.toFixed(2)}%` : '—'} palette={palette} />
           <SnapshotCell label="5m Move" value={signal.price_move_5m_pct !== null ? `${signal.price_move_5m_pct >= 0 ? '+' : ''}${signal.price_move_5m_pct.toFixed(2)}%` : '—'} palette={palette} />
           <SnapshotCell label="30m Move" value={signal.price_move_30m_pct !== null ? `${signal.price_move_30m_pct >= 0 ? '+' : ''}${signal.price_move_30m_pct.toFixed(2)}%` : '—'} palette={palette} />
           <SnapshotCell label="RVOL" value={signal.rvol !== null ? `${signal.rvol.toFixed(2)}x` : '—'} palette={palette} />
+          <SnapshotCell label="Post/Pre 5m Vol" value={signal.post_news_volume_ratio != null ? `${signal.post_news_volume_ratio.toFixed(2)}x` : '—'} palette={palette} />
           <SnapshotCell label="Spread" value={signal.bid_ask_spread_pct !== null ? `${signal.bid_ask_spread_pct.toFixed(3)}%` : '—'} palette={palette} />
           <SnapshotCell label="20d $Vol" value={signal.avg_daily_dollar_volume_20d !== null ? `$${(signal.avg_daily_dollar_volume_20d / 1_000_000).toFixed(1)}M` : '—'} palette={palette} />
           <SnapshotCell label="Session" value={signal.market_session ? signal.market_session.replace('_', ' ').toUpperCase() : '—'} palette={palette} />
@@ -115,7 +133,7 @@ export default function SignalDetailScreen() {
 
       <LiquidGlassSurface style={styles.card}>
         <Text style={[styles.sectionTitle, { color: palette.textPrimary }]}>
-          AI Catalyst Analysis
+          AI Catalyst Analysis ({signal.ai_provider_model || 'gemini'})
         </Text>
         <Text style={[styles.body, { color: palette.textSecondary }]}>
           {signal.reasoning_summary}
@@ -123,10 +141,43 @@ export default function SignalDetailScreen() {
 
         {signal.key_facts.length > 0 && (
           <>
-            <Text style={[styles.subTitle, { color: palette.textPrimary }]}>Key Facts</Text>
+            <Text style={[styles.subTitle, { color: palette.textPrimary }]}>Evidence & Key Facts</Text>
             {signal.key_facts.map((fact, idx) => (
               <Text key={idx} style={[styles.bullet, { color: palette.textSecondary }]}>
                 • {fact}
+              </Text>
+            ))}
+          </>
+        )}
+
+        {(signal.bullish_arguments?.length ?? 0) > 0 && (
+          <>
+            <Text style={[styles.subTitle, { color: palette.buy }]}>Bullish Arguments</Text>
+            {signal.bullish_arguments!.map((arg, idx) => (
+              <Text key={idx} style={[styles.bullet, { color: palette.textSecondary }]}>
+                • {arg}
+              </Text>
+            ))}
+          </>
+        )}
+
+        {(signal.bearish_arguments?.length ?? 0) > 0 && (
+          <>
+            <Text style={[styles.subTitle, { color: palette.bearish }]}>Bearish Arguments</Text>
+            {signal.bearish_arguments!.map((arg, idx) => (
+              <Text key={idx} style={[styles.bullet, { color: palette.textSecondary }]}>
+                • {arg}
+              </Text>
+            ))}
+          </>
+        )}
+
+        {(signal.invalidation_conditions?.length ?? 0) > 0 && (
+          <>
+            <Text style={[styles.subTitle, { color: palette.watch }]}>Invalidation Conditions</Text>
+            {signal.invalidation_conditions!.map((cond, idx) => (
+              <Text key={idx} style={[styles.bullet, { color: palette.textSecondary }]}>
+                • {cond}
               </Text>
             ))}
           </>
@@ -163,14 +214,45 @@ export default function SignalDetailScreen() {
 
       <LiquidGlassSurface style={styles.disclaimerCard}>
         <Text style={[styles.disclaimerTitle, { color: palette.textPrimary }]}>
-          Advisory-Only Disclaimer
+          Scoring Methodology & Advisory-Only Disclaimer
         </Text>
+        {signal.scoring_methodology ? (
+          <Text style={[styles.disclaimerText, { color: palette.textSecondary, marginBottom: 6 }]}>
+            {signal.scoring_methodology}
+          </Text>
+        ) : null}
         <Text style={[styles.disclaimerText, { color: palette.textTertiary }]}>
           NEWSEDGE AI provides research and educational market intelligence only. It never
           executes trades and does not constitute personalized investment advice.
         </Text>
       </LiquidGlassSurface>
     </ScrollView>
+  );
+}
+
+function MetaChip({
+  label,
+  value,
+  palette,
+}: {
+  label: string;
+  value: string;
+  palette: ReturnType<typeof useAppTheme>;
+}) {
+  return (
+    <View
+      style={[
+        styles.riskFlag,
+        {
+          backgroundColor: palette.surfaceElevated,
+          borderColor: palette.surfaceBorder,
+        },
+      ]}
+    >
+      <Text style={[styles.riskFlagText, { color: palette.textPrimary }]}>
+        {label}: {value}
+      </Text>
+    </View>
   );
 }
 

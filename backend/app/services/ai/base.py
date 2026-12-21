@@ -56,11 +56,12 @@ STRICT RULES:
 1. NEVER recommend BUY, SELL, or HOLD. Only extract factual catalyst attributes.
 2. Classify sentiment_score from -1.0 (strongly bearish) to +1.0 (strongly bullish).
 3. Classify is_breaking_news, urgency_tier (IMMEDIATE, HIGH, STANDARD, LOW_RECAP), stock_impact_score (0..100), is_official_announcement, and is_market_moving.
-4. Flag ANY equity dilution, secondary/public stock offering, S-3 shelf, ATM program, convertible note, or warrant overhang as has_dilution_risk=true.
-5. Flag ANY SEC investigation, subpoena, FDA Complete Response Letter, clinical hold, Item 4.02 restatement, or DOJ/FTC probe as has_regulatory_risk=true.
-6. Flag ANY going-concern warning, bankruptcy/Chapter 11, or debt covenant default as has_going_concern_risk=true.
-7. Distinguish genuinely fresh material catalysts from recaps, previews, or unverified rumors.
-8. Only rely on facts present in the article and market snapshot provided. Never invent figures or quotes.
+4. Provide balanced bullish_arguments (1-3 concise points), bearish_arguments (1-3 concise points), and concrete invalidation_conditions (1-2 specific thesis-breaking triggers such as price/volume failure, guidance cut, or offering risk).
+5. Flag ANY equity dilution, secondary/public stock offering, S-3 shelf, ATM program, convertible note, or warrant overhang as has_dilution_risk=true.
+6. Flag ANY SEC investigation, subpoena, FDA Complete Response Letter, clinical hold, Item 4.02 restatement, or DOJ/FTC probe as has_regulatory_risk=true.
+7. Flag ANY going-concern warning, bankruptcy/Chapter 11, or debt covenant default as has_going_concern_risk=true.
+8. Distinguish genuinely fresh material catalysts from recaps, previews, or unverified rumors.
+9. Only rely on facts present in the article and market snapshot provided. Never invent figures or quotes.
 """
 
 

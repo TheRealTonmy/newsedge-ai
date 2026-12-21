@@ -39,6 +39,8 @@ export function SignalCard({ signal, onPress }: SignalCardProps) {
             <Text style={[styles.symbol, { color: palette.textPrimary }]}>${signal.symbol}</Text>
             <Text style={[styles.catalyst, { color: palette.textTertiary }]} numberOfLines={1}>
               {signal.catalyst_type.replace(/_/g, ' ')}
+              {signal.risk_level ? ` • ${signal.risk_level} RISK` : ''}
+              {signal.time_horizon ? ` • ${signal.time_horizon.replace(/_/g, ' ')}` : ''}
             </Text>
           </View>
           <SignalBadge type={signal.signal_type} score={signal.composite_score} />

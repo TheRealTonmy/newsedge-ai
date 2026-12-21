@@ -39,15 +39,21 @@ async def monitoring_dashboard() -> dict[str, Any]:
             tpm_limit=settings.gemini_tpm_limit,
             rpd_limit=settings.effective_gemini_rpd,
         )
+        ai_last_err = str(ai_metrics.get("last_error") or "")
+        ai_auth_err = "API_KEY_INVALID" in ai_last_err.upper() or "401" in ai_last_err
         ai_info = {
             "provider_id": "gemini",
             "model": settings.gemini_model,
             "is_free_tier": True,
             "configured": settings.gemini_configured,
             "status": (
-                "quota_limited"
-                if ai_metrics["rate_limit_status"] in ("rpd_exhausted", "rpm_throttled", "tpm_throttled")
-                else ("active" if settings.gemini_configured else "awaiting_gemini_api_key")
+                "invalid_api_key"
+                if ai_auth_err
+                else (
+                    "quota_limited"
+                    if ai_metrics["rate_limit_status"] in ("rpd_exhausted", "rpm_throttled", "tpm_throttled")
+                    else ("active" if settings.gemini_configured else "awaiting_gemini_api_key")
+                )
             ),
             "deferred_queue_depth": deferred_depth,
             "auto_paid_fallback": False,
@@ -91,8 +97,13 @@ async def monitoring_dashboard() -> dict[str, Any]:
         ("finnhub_quote", "Finnhub Quote (Optional)", True, True, settings.finnhub_configured, "real_time"),
     ]
     market_providers = []
+    massive_auth_failed = False
     for pid, label, is_free, is_opt, configured, freshness in market_specs:
         m = await quota.get_provider_metrics(f"market:{pid}")
+        err_text = str(m.get("last_error") or "")
+        is_auth_err = configured and ("401" in err_text or "403" in err_text) and m["requests_ok"] == 0
+        if pid == "massive" and is_auth_err:
+            massive_auth_failed = True
         market_providers.append(
             {
                 "provider_id": pid,
@@ -100,8 +111,12 @@ async def monitoring_dashboard() -> dict[str, Any]:
                 "is_free": is_free,
                 "is_optional": is_opt,
                 "configured": configured,
-                "status": "active" if configured else ("optional_not_configured" if is_opt else "disabled"),
-                "freshness_mode": freshness if configured else "unavailable",
+                "status": (
+                    "auth_error"
+                    if is_auth_err
+                    else ("active" if configured else ("optional_not_configured" if is_opt else "disabled"))
+                ),
+                "freshness_mode": freshness if (configured and not is_auth_err) else "unavailable",
                 "requests_ok": m["requests_ok"],
                 "requests_err": m["requests_err"],
                 "cache_hits": m["cache_hits"],
@@ -116,9 +131,13 @@ async def monitoring_dashboard() -> dict[str, Any]:
         limitations.append(
             "GEMINI_API_KEY not set — free news & market data still run, but live AI catalyst extraction is paused."
         )
-    if not settings.massive_configured:
+    elif ai_info.get("status") == "invalid_api_key":
         limitations.append(
-            "MASSIVE_API_KEY not configured (optional) — Level-1 NBBO bid/ask spread is unavailable on free feeds; Gate 5 enforces a stricter $5+ / $20M+ 20d dollar-volume tier."
+            "GEMINI_API_KEY was rejected by Google AI Studio (API_KEY_INVALID) — update GEMINI_API_KEY with a valid key to activate live Gemini analysis."
+        )
+    if not settings.massive_configured or massive_auth_failed:
+        limitations.append(
+            "Massive L1 quotes unavailable (unconfigured or 401 unauthorized) — falling back to Yahoo Finance / CNBC free feeds; Gate 5 enforces a stricter $5+ / $20M+ 20d dollar-volume tier."
         )
     if not settings.benzinga_configured:
         limitations.append(

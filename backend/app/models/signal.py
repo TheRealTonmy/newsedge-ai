@@ -56,6 +56,11 @@ class CatalystAnalysis(Base):
     )
     key_facts: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
     risk_factors: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
+    bullish_arguments: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
+    bearish_arguments: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
+    invalidation_conditions: Mapped[list[str]] = mapped_column(
+        JSONB, nullable=False, default=list
+    )
     reasoning_summary: Mapped[str] = mapped_column(Text, nullable=False)
     llm_confidence: Mapped[float] = mapped_column(Float, nullable=False)
     sentiment_score: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
@@ -85,6 +90,14 @@ class TradingSignal(Base):
         CheckConstraint(
             "confidence_tier IN ('HIGH', 'MEDIUM', 'LOW')",
             name="ck_trading_signals_confidence_tier",
+        ),
+        CheckConstraint(
+            "risk_level IN ('LOW', 'MODERATE', 'HIGH', 'EXTREME')",
+            name="ck_trading_signals_risk_level",
+        ),
+        CheckConstraint(
+            "time_horizon IN ('INTRADAY', 'SWING_1_5D', 'MULTI_WEEK', 'EVENT_DRIVEN')",
+            name="ck_trading_signals_time_horizon",
         ),
         UniqueConstraint("article_id", "symbol", name="uq_signal_article_symbol"),
         Index("idx_signals_created", "created_at"),
@@ -116,6 +129,10 @@ class TradingSignal(Base):
     signal_type: Mapped[str] = mapped_column(String(16), nullable=False)
     composite_score: Mapped[float] = mapped_column(Float, nullable=False)
     confidence_tier: Mapped[str] = mapped_column(String(16), nullable=False)
+    risk_level: Mapped[str] = mapped_column(String(16), nullable=False, default="MODERATE")
+    time_horizon: Mapped[str] = mapped_column(
+        String(24), nullable=False, default="SWING_1_5D"
+    )
     credibility_score: Mapped[float] = mapped_column(Float, nullable=False)
     novelty_score: Mapped[float] = mapped_column(Float, nullable=False)
     reaction_score: Mapped[float] = mapped_column(Float, nullable=False)

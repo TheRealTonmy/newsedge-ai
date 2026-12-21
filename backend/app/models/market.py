@@ -83,6 +83,11 @@ class MarketSnapshot(Base):
     price_move_5m_pct: Mapped[float | None] = mapped_column(Float, nullable=True)
     price_move_30m_pct: Mapped[float | None] = mapped_column(Float, nullable=True)
     day_change_pct: Mapped[float | None] = mapped_column(Float, nullable=True)
+    pre_news_price: Mapped[Decimal | None] = mapped_column(Numeric(14, 4), nullable=True)
+    post_news_price_change_pct: Mapped[float | None] = mapped_column(Float, nullable=True)
+    pre_news_volume_5m: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    post_news_volume_5m: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    post_news_volume_ratio: Mapped[float | None] = mapped_column(Float, nullable=True)
     data_freshness: Mapped[str] = mapped_column(
         String(24), nullable=False, default="real_time"
     )
