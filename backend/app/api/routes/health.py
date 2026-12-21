@@ -35,6 +35,9 @@ async def health_check(session: AsyncSession = Depends(get_db_session)) -> dict[
     return {
         "status": "ok" if (pg_status == "ok" and redis_status == "ok") else "degraded",
         "service": "newsedge-ai-backend",
+        "architecture_mode": "free_first",
+        "active_ai_provider": settings.ai_provider,
+        "gemini_model": settings.gemini_model,
         "environment": settings.environment,
         "advisory_only": True,
         "ios_min_version": "26.0",
@@ -42,9 +45,12 @@ async def health_check(session: AsyncSession = Depends(get_db_session)) -> dict[
         "redis": redis_status,
         "stream_depths": stream_depths,
         "providers": {
-            "benzinga_configured": settings.benzinga_configured,
+            "gemini_configured": settings.gemini_configured,
+            "free_news_active": settings.enable_free_news_sources,
+            "free_market_data_active": settings.enable_free_market_sources,
             "finnhub_configured": settings.finnhub_configured,
             "massive_configured": settings.massive_configured,
+            "benzinga_configured": settings.benzinga_configured,
             "openai_configured": settings.openai_configured,
         },
         "allow_synthetic_replay": settings.allow_synthetic_replay,

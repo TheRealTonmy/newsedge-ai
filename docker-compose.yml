@@ -41,6 +41,11 @@ services:
       DATABASE_URL: postgresql+asyncpg://newsedge:${POSTGRES_PASSWORD:-newsedge_local_dev}@postgres:5432/newsedge
       REDIS_URL: redis://redis:6379/0
       ENABLE_BACKGROUND_WORKERS: "true"
+      AI_PROVIDER: ${AI_PROVIDER:-gemini}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.5-flash-lite}
+      ENABLE_FREE_NEWS_SOURCES: "true"
+      ENABLE_FREE_MARKET_SOURCES: "true"
     depends_on:
       postgres:
         condition: service_healthy

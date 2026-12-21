@@ -16,6 +16,7 @@ import { apiClient } from '@/services/apiClient';
 import { LiquidGlassSurface } from '@/components/glass/LiquidGlassSurface';
 import { SignalBadge } from '@/components/badges/SignalBadge';
 import { SyntheticBanner } from '@/components/badges/SyntheticBanner';
+import { FreshnessBadge } from '@/components/badges/FreshnessBadge';
 import { GateAuditPanel } from '@/components/audit/GateAuditPanel';
 
 export default function SignalDetailScreen() {
@@ -89,9 +90,17 @@ export default function SignalDetailScreen() {
       <GateAuditPanel gateAudit={signal.gate_audit} />
 
       <LiquidGlassSurface style={styles.card}>
-        <Text style={[styles.sectionTitle, { color: palette.textPrimary }]}>
-          Market Tape Snapshot at Signal Time
-        </Text>
+        <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+          <Text style={[styles.sectionTitle, { color: palette.textPrimary, marginBottom: 0 }]}>
+            Market Tape Snapshot ({signal.market_data_provider || 'n/a'})
+          </Text>
+          <FreshnessBadge
+            freshness={signal.data_freshness}
+            delayMinutes={signal.delay_minutes}
+            servedFromCache={signal.served_from_cache}
+            cacheAgeSeconds={signal.cache_age_seconds}
+          />
+        </View>
         <View style={styles.grid}>
           <SnapshotCell label="Last Price" value={signal.last_price !== null ? `$${signal.last_price.toFixed(2)}` : '—'} palette={palette} />
           <SnapshotCell label="Day Change" value={signal.day_change_pct !== null ? `${signal.day_change_pct >= 0 ? '+' : ''}${signal.day_change_pct.toFixed(2)}%` : '—'} palette={palette} />

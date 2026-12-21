@@ -32,39 +32,40 @@ from app.models.signal import CatalystAnalysis, TradingSignal
 from app.schemas.market import MarketSnapshotData
 from app.schemas.news import SYNTHETIC_DATA_LABEL, NewsArticleOut, RawNewsEvent, TickerLinkOut
 from app.schemas.signal import TradingSignalOut
+from app.services.ai.base import AIAnalysisInput, AIQuotaDeferredError
 from app.services.ai.catalyst_analyzer import CatalystAnalyzer
-from app.services.market.massive_client import (
-    MassiveMarketDataClient,
-    build_synthetic_snapshot,
-)
+from app.services.market.massive_client import build_synthetic_snapshot
+from app.services.market.router import MarketDataRouter
 from app.services.notifications.push_dispatcher import PushDispatcher
 from app.services.processing.deduplicator import NewsDeduplicator
 from app.services.processing.ticker_extractor import TickerExtractor
+from app.services.quota.quota_manager import QuotaManager
 from app.services.signals.signal_engine import SignalEngine
 
 logger = logging.getLogger(__name__)
 
 
 class StreamPipeline:
-    """Orchestrates the 4-stage Redis Streams intelligence pipeline.
+    """Orchestrates the 4-stage Free-First Redis Streams intelligence pipeline.
 
-    Stage 1: stream:news:raw        -> cg:dedup  -> Dedup + Ticker Extract -> PostgreSQL + Pub/Sub + stream:news:deduped
-    Stage 2: stream:news:deduped    -> cg:enrich -> Massive Snapshot       -> PostgreSQL + stream:news:enriched
-    Stage 3: stream:news:enriched   -> cg:signal -> OpenAI + 6-Gate Engine -> PostgreSQL + Pub/Sub + stream:signals:generated
+    Stage 1: stream:news:raw          -> cg:dedup  -> Dedup + Ticker Extract -> PostgreSQL + Pub/Sub + stream:news:deduped
+    Stage 2: stream:news:deduped      -> cg:enrich -> MarketDataRouter       -> PostgreSQL + stream:news:enriched
+    Stage 3: stream:news:enriched     -> cg:signal -> Batched Gemini/AI + 6-Gate Engine -> PostgreSQL + Pub/Sub + stream:signals:generated
+                                                      (Quota-exhausted items queued in Redis queue:ai:deferred — ZERO paid fallback!)
     Stage 4: stream:signals:generated -> cg:notify -> Expo/APNs Push Dispatcher
     """
 
     def __init__(
         self,
         settings: Settings,
-        market_client: MassiveMarketDataClient | None = None,
+        market_client: MarketDataRouter | Any | None = None,
         catalyst_analyzer: CatalystAnalyzer | None = None,
         signal_engine: SignalEngine | None = None,
         push_dispatcher: PushDispatcher | None = None,
     ) -> None:
         self.settings = settings
         self.deduplicator = NewsDeduplicator()
-        self.market_client = market_client or MassiveMarketDataClient(settings)
+        self.market_client = market_client or MarketDataRouter(settings)
         self.catalyst_analyzer = catalyst_analyzer or CatalystAnalyzer(settings)
         self.signal_engine = signal_engine or SignalEngine()
         self.push_dispatcher = push_dispatcher or PushDispatcher(settings)
@@ -80,14 +81,16 @@ class StreamPipeline:
         redis: aioredis.Redis,
         consumer_name: str = "worker-1",
     ) -> dict[str, int]:
-        """Process all currently queued events across Stages 1 -> 4 deterministically."""
         await ensure_stream_groups(redis)
+        quota = QuotaManager(redis)
         counts = {
             "raw_processed": 0,
             "deduped_articles": 0,
             "duplicates_dropped": 0,
             "enriched_items": 0,
             "signals_generated": 0,
+            "ai_deferred": 0,
+            "deferred_recovered": 0,
             "notifications_processed": 0,
         }
 
@@ -131,23 +134,30 @@ class StreamPipeline:
                 finally:
                     await xack_event(redis, STREAM_NEWS_DEDUPED, CG_ENRICH, entry_id)
 
-        # Stage 3: enriched -> signals
+        # Stage 3A: Re-enqueue any deferred AI items whose quota reset time has arrived
+        ready_deferred = await quota.pop_ready_deferred_ai_items(limit=25)
+        for deferred_payload in ready_deferred:
+            await xadd_event(redis, STREAM_NEWS_ENRICHED, deferred_payload)
+            counts["deferred_recovered"] += 1
+
+        # Stage 3B: Collect enriched items & process in Gemini-friendly batches
+        enriched_batch: list[tuple[str, dict[str, Any]]] = []
         while True:
-            batch = await xreadgroup_events(
+            chunk = await xreadgroup_events(
                 redis, STREAM_NEWS_ENRICHED, CG_SIGNAL, consumer_name, count=25, block_ms=20
             )
-            if not batch:
+            if not chunk:
                 break
-            for entry_id, payload in batch:
-                try:
-                    emitted = await self._process_enriched_entry(payload, session, redis)
-                    counts["signals_generated"] += emitted
-                except Exception as exc:
-                    await session.rollback()
-                    logger.exception("Stage 3 error for %s: %s", entry_id, exc)
-                    await send_to_dlq(redis, STREAM_NEWS_ENRICHED, entry_id, payload, str(exc))
-                finally:
-                    await xack_event(redis, STREAM_NEWS_ENRICHED, CG_SIGNAL, entry_id)
+            enriched_batch.extend(chunk)
+            if len(enriched_batch) >= 50:
+                break
+
+        if enriched_batch:
+            gen_count, def_count = await self._process_enriched_batch(
+                enriched_batch, session, redis, quota
+            )
+            counts["signals_generated"] += gen_count
+            counts["ai_deferred"] += def_count
 
         # Stage 4: signals -> push notifications
         while True:
@@ -184,7 +194,9 @@ class StreamPipeline:
         if dedup_res.is_exact_duplicate:
             return False
 
-        universe = (await session.execute(select(Ticker).where(Ticker.is_active.is_(True)))).scalars().all()
+        universe = (
+            await session.execute(select(Ticker).where(Ticker.is_active.is_(True)))
+        ).scalars().all()
         extractor = TickerExtractor(list(universe))
         extracted_tickers = extractor.extract(event)
 
@@ -267,7 +279,6 @@ class StreamPipeline:
             redis, "news.created", article_out.model_dump(mode="json")
         )
 
-        # Push each primary ticker linked article to Stage 2 enrichment
         for target in primary_symbols[:3]:
             await xadd_event(
                 redis,
@@ -327,6 +338,11 @@ class StreamPipeline:
                 price_move_5m_pct=snapshot_data.price_move_5m_pct,
                 price_move_30m_pct=snapshot_data.price_move_30m_pct,
                 day_change_pct=snapshot_data.day_change_pct,
+                data_freshness=snapshot_data.data_freshness,
+                delay_minutes=snapshot_data.delay_minutes,
+                as_of_timestamp=snapshot_data.as_of_timestamp,
+                served_from_cache=snapshot_data.served_from_cache,
+                cache_age_seconds=snapshot_data.cache_age_seconds,
                 is_synthetic=snapshot_data.is_synthetic,
                 data_source_label=snapshot_data.data_source_label,
             )
@@ -351,53 +367,136 @@ class StreamPipeline:
         )
         return 1
 
-    async def _process_enriched_entry(
+    async def _process_enriched_batch(
         self,
-        payload: dict[str, Any],
+        enriched_batch: list[tuple[str, dict[str, Any]]],
         session: AsyncSession,
         redis: aioredis.Redis,
-    ) -> int:
-        article_id = uuid.UUID(payload["article_id"])
-        symbol = str(payload["symbol"]).upper()
-        ticker_role = str(payload.get("ticker_role", "primary"))
-        is_syn = bool(payload.get("is_synthetic", False))
+        quota: QuotaManager,
+    ) -> tuple[int, int]:
+        """Run Stage 3 in AI-efficient batches with automatic quota deferral."""
+        prepared: list[tuple[str, dict[str, Any], NewsArticle, str, MarketSnapshotData | None, AIAnalysisInput]] = []
+        for entry_id, payload in enriched_batch:
+            try:
+                article_id = uuid.UUID(payload["article_id"])
+                symbol = str(payload["symbol"]).upper()
+                is_syn = bool(payload.get("is_synthetic", False))
 
-        article = await session.get(NewsArticle, article_id)
-        if article is None:
-            return 0
+                article = await session.get(NewsArticle, article_id)
+                if article is None:
+                    await xack_event(redis, STREAM_NEWS_ENRICHED, CG_SIGNAL, entry_id)
+                    continue
 
-        existing_sig = await session.execute(
-            select(TradingSignal.id).where(
-                TradingSignal.article_id == article.id,
-                TradingSignal.symbol == symbol,
-            )
-        )
-        if existing_sig.scalar_one_or_none() is not None:
-            return 0
+                existing_sig = await session.execute(
+                    select(TradingSignal.id).where(
+                        TradingSignal.article_id == article.id,
+                        TradingSignal.symbol == symbol,
+                    )
+                )
+                if existing_sig.scalar_one_or_none() is not None:
+                    await xack_event(redis, STREAM_NEWS_ENRICHED, CG_SIGNAL, entry_id)
+                    continue
 
-        snapshot_data = (
-            MarketSnapshotData.model_validate(payload["snapshot"])
-            if payload.get("snapshot")
-            else None
-        )
+                snapshot_data = (
+                    MarketSnapshotData.model_validate(payload["snapshot"])
+                    if payload.get("snapshot")
+                    else None
+                )
+                item_id = f"{article.id}:{symbol}"
+                ai_input = AIAnalysisInput(
+                    item_id=item_id,
+                    symbol=symbol,
+                    headline=article.headline,
+                    teaser=article.teaser,
+                    body=article.body,
+                    source_name=article.source_name,
+                    novelty_score=article.novelty_score,
+                    is_recap=article.is_recap,
+                    snapshot=snapshot_data,
+                    story_cluster_id=(
+                        str(article.story_cluster_id) if article.story_cluster_id else None
+                    ),
+                    is_synthetic=is_syn,
+                    synthetic_hint=payload.get("synthetic_catalyst_hint") if is_syn else None,
+                )
+                prepared.append((entry_id, payload, article, symbol, snapshot_data, ai_input))
+            except Exception as exc:
+                logger.exception("Stage 3 prepare error for %s: %s", entry_id, exc)
+                await send_to_dlq(redis, STREAM_NEWS_ENRICHED, entry_id, payload, str(exc))
+                await xack_event(redis, STREAM_NEWS_ENRICHED, CG_SIGNAL, entry_id)
 
-        analysis_res = await self.catalyst_analyzer.analyze(
-            symbol=symbol,
-            headline=article.headline,
-            teaser=article.teaser,
-            body=article.body,
-            source_name=article.source_name,
-            novelty_score=article.novelty_score,
-            is_recap=article.is_recap,
-            snapshot=snapshot_data,
-            is_synthetic=is_syn,
-            synthetic_hint=payload.get("synthetic_catalyst_hint") if is_syn else None,
-        )
-        if analysis_res is None:
-            # Live OpenAI key missing — never invent an analysis or signal
-            return 0
+        if not prepared:
+            return 0, 0
 
-        catalyst_ext, model_name = analysis_res
+        # Process item-by-item ONLY in chunks so a quota exhaustion after item 1 queues remaining cleanly
+        generated = 0
+        deferred = 0
+        chunk_size = max(1, self.settings.gemini_max_batch_size)
+        for i in range(0, len(prepared), chunk_size):
+            chunk = prepared[i : i + chunk_size]
+            ai_inputs = [p[5] for p in chunk]
+            try:
+                outputs = await self.catalyst_analyzer.analyze_batch(ai_inputs, redis=redis)
+            except AIQuotaDeferredError as exc:
+                # Queue every item in this chunk (and future chunks) — ZERO paid fallback!
+                for entry_id, payload, article, symbol, _snap, ai_inp in chunk:
+                    await quota.enqueue_deferred_ai_item(
+                        ai_inp.item_id, payload, exc.retry_at_epoch
+                    )
+                    await xack_event(redis, STREAM_NEWS_ENRICHED, CG_SIGNAL, entry_id)
+                    deferred += 1
+                continue
+            except Exception as exc:
+                logger.exception("Stage 3 AI batch failed: %s", exc)
+                for entry_id, payload, *_rest in chunk:
+                    await send_to_dlq(redis, STREAM_NEWS_ENRICHED, entry_id, payload, str(exc))
+                    await xack_event(redis, STREAM_NEWS_ENRICHED, CG_SIGNAL, entry_id)
+                continue
+
+            for entry_id, payload, article, symbol, snapshot_data, ai_inp in chunk:
+                ai_out = outputs.get(ai_inp.item_id)
+                if ai_out is None:
+                    await xack_event(redis, STREAM_NEWS_ENRICHED, CG_SIGNAL, entry_id)
+                    continue
+                try:
+                    await self._persist_signal(
+                        article=article,
+                        symbol=symbol,
+                        ticker_role=str(payload.get("ticker_role", "primary")),
+                        snapshot_data=snapshot_data,
+                        market_snapshot_id=payload.get("market_snapshot_id"),
+                        is_syn=ai_inp.is_synthetic,
+                        catalyst_ext=ai_out.extraction,
+                        model_name=ai_out.model_name,
+                        served_from_cache=ai_out.served_from_cache,
+                        session=session,
+                        redis=redis,
+                    )
+                    generated += 1
+                except Exception as exc:
+                    await session.rollback()
+                    logger.exception("Stage 3 persist error for %s: %s", entry_id, exc)
+                    await send_to_dlq(redis, STREAM_NEWS_ENRICHED, entry_id, payload, str(exc))
+                finally:
+                    await xack_event(redis, STREAM_NEWS_ENRICHED, CG_SIGNAL, entry_id)
+
+        return generated, deferred
+
+    async def _persist_signal(
+        self,
+        *,
+        article: NewsArticle,
+        symbol: str,
+        ticker_role: str,
+        snapshot_data: MarketSnapshotData | None,
+        market_snapshot_id: str | None,
+        is_syn: bool,
+        catalyst_ext: Any,
+        model_name: str,
+        served_from_cache: bool,
+        session: AsyncSession,
+        redis: aioredis.Redis,
+    ) -> None:
         catalyst_row = CatalystAnalysis(
             id=uuid.uuid4(),
             article_id=article.id,
@@ -414,6 +513,13 @@ class StreamPipeline:
             risk_factors=catalyst_ext.risk_factors,
             reasoning_summary=catalyst_ext.reasoning_summary,
             llm_confidence=catalyst_ext.llm_confidence,
+            sentiment_score=catalyst_ext.sentiment_score,
+            is_breaking_news=catalyst_ext.is_breaking_news,
+            urgency_tier=catalyst_ext.urgency_tier,
+            stock_impact_score=catalyst_ext.stock_impact_score,
+            is_official_announcement=catalyst_ext.is_official_announcement,
+            is_market_moving=catalyst_ext.is_market_moving,
+            served_from_cache=served_from_cache,
             is_synthetic=is_syn,
         )
         session.add(catalyst_row)
@@ -429,11 +535,7 @@ class StreamPipeline:
             ticker_role=ticker_role,
         )
 
-        snap_uuid = (
-            uuid.UUID(payload["market_snapshot_id"])
-            if payload.get("market_snapshot_id")
-            else None
-        )
+        snap_uuid = uuid.UUID(market_snapshot_id) if market_snapshot_id else None
         signal_row = TradingSignal(
             id=uuid.uuid4(),
             article_id=article.id,
@@ -471,12 +573,19 @@ class StreamPipeline:
             headline=article.headline,
             source_name=article.source_name,
             source_url=article.url,
+            ai_provider_model=model_name,
             signal_type=eval_res.signal_type,
             composite_score=eval_res.composite_score,
             confidence_tier=eval_res.confidence_tier,
             catalyst_type=catalyst_ext.catalyst_type,
             catalyst_direction=catalyst_ext.direction,
             materiality_score=catalyst_ext.materiality_score,
+            sentiment_score=catalyst_ext.sentiment_score,
+            is_breaking_news=catalyst_ext.is_breaking_news,
+            urgency_tier=catalyst_ext.urgency_tier,
+            stock_impact_score=catalyst_ext.stock_impact_score,
+            is_official_announcement=catalyst_ext.is_official_announcement,
+            is_market_moving=catalyst_ext.is_market_moving,
             credibility_score=eval_res.credibility_score,
             novelty_score=eval_res.novelty_score,
             reaction_score=eval_res.reaction_score,
@@ -502,6 +611,11 @@ class StreamPipeline:
                 snapshot_data.avg_daily_dollar_volume_20d if snapshot_data else None
             ),
             market_session=snapshot_data.market_session if snapshot_data else None,
+            market_data_provider=snapshot_data.provider if snapshot_data else None,
+            data_freshness=snapshot_data.data_freshness if snapshot_data else "unavailable",
+            delay_minutes=snapshot_data.delay_minutes if snapshot_data else 0,
+            served_from_cache=snapshot_data.served_from_cache if snapshot_data else False,
+            cache_age_seconds=snapshot_data.cache_age_seconds if snapshot_data else 0,
             advisory_only=True,
             is_synthetic=is_syn,
             data_source_label=SYNTHETIC_DATA_LABEL if is_syn else None,
@@ -519,7 +633,6 @@ class StreamPipeline:
                 "is_synthetic": is_syn,
             },
         )
-        return 1
 
     async def _process_signal_notify(
         self,

@@ -1,44 +1,34 @@
-# NEWSEDGE AI
+# NEWSEDGE AI Architect
 
-Real-time AI-powered stock market news intelligence and advisory trading signal iOS 26.0+ application.
+Free-first real-time AI stock market news intelligence and advisory trading signal iOS 26.0+ application powered by **Google Gemini Free Tier**.
 
-> **Advisory Only — Never Executes Trades**: NEWSEDGE AI generates structured `BUY`, `WATCH`, `AVOID`, and `BEARISH` research signals backed by multi-source news verification, deduplication, live market tape validation, and a deterministic 6-Gate Quantitative Signal Engine. It never places orders or connects to brokerage execution APIs.
+> **Advisory Only — Never Executes Trades**: NEWSEDGE AI generates structured `BUY`, `WATCH`, `AVOID`, and `BEARISH` research signals backed by multi-source free regulatory/news verification, deduplication, market tape validation, and a deterministic 6-Gate Quantitative Signal Engine.
 
-## Architecture Highlights
+## Free-First Architecture (Zero Unexpected Spend)
 
-- **Primary News**: Benzinga REST v2 + WebSocket news stream (with Finnhub REST + WebSocket secondary & automatic circuit-breaker failover).
-- **Market Data**: Massive REST API (`https://api.massive.com`) for real-time snapshots, time-of-day normalized `RVOL`, `ATR-14`, intraday moves, liquidity, and bid-ask spreads.
-- **AI Catalyst Extraction**: OpenAI Structured Outputs (`response_format: json_schema`, `temperature: 0.0`) strictly extracts catalyst type, direction, materiality, and dilution/regulatory/going-concern risk flags. **OpenAI never directly emits `BUY` signals.**
-- **6-Gate Quantitative Signal Engine**: Deterministic gate audit verifying Source Credibility, News Novelty, Market Reaction & Anti-Chasing, Volume Confirmation (`RVOL`), Liquidity & Spread Safety, and Risk/Dilution Guards.
-- **Real-Time Backbone**: Redis 7 Streams (`stream:news:raw` → `stream:news:deduped` → `stream:news:enriched` → `stream:signals:generated`), Redis Pub/Sub (`pubsub:realtime:events`), PostgreSQL 16 persistence, and FastAPI WebSockets (`/ws/v1/stream`).
-- **iOS 26.0+ Client**: React Native + Expo SDK 58 + TypeScript targeting `ios.deploymentTarget: "26.0"`, native Liquid Glass surfaces (`expo-glass-effect`) with Reduce Transparency accessibility fallback, Light/Dark mode, native haptics, and Expo/APNs push notifications.
+- **Only 1 API Key Needed**: `GEMINI_API_KEY` (Google AI Studio Free Tier — default `gemini-3.5-flash-lite`: 15 RPM / 250K TPM / 500 RPD at `$0.00`).
+- **No Mandatory Paid Dependencies**:
+  - `BENZINGA_API_KEY` is strictly optional.
+  - `OPENAI_API_KEY` is not required (`openai` package removed from `requirements.txt`).
+  - `FINNHUB_API_KEY` and `MASSIVE_API_KEY` are strictly optional enhancements.
+- **Free Financial News (Enabled by Default)**:
+  - **SEC EDGAR**: Form `8-K`, `6-K`, `S-3` (dilution radar), press releases, and `company_tickers.json` CIK-to-ticker mapping.
+  - **Company IR & Official Wires**: GlobeNewswire Public Companies, Business Wire, PR Newswire Financial, FDA Press Releases, plus `robots.txt`-respecting IR feed discovery.
+  - **Financial News RSS**: MarketWatch Real-Time & Top Stories, CNBC Top Finance & Earnings, and Yahoo Finance ticker RSS.
+- **Free Market Data (Enabled by Default)**:
+  - **Yahoo Finance Chart v8** (`query1`/`query2` fallback) for OHLCV, intraday 1m VWAP, 5m/30m reactions, 20d ADV, `ATR-14`, and time-of-day normalized `RVOL`.
+  - **CNBC Quote JSON** secondary fallback (including extended-hours quotes).
+  - Strict freshness labeling: every quote is tagged `REAL-TIME`, `DELAYED Xm`, or `CACHED Xs` — delayed data (`>=15m`) automatically downgrades `BUY` to `WATCH`.
+- **Quota & Cost Protection**:
+  - Redis story-cluster & headline SHA-256 caching.
+  - Deterministic Python pre-filter bypassing recaps, low-novelty duplicates, and exhibit-only SEC filings (`0` AI tokens).
+  - Multi-item batching (`GEMINI_MAX_BATCH_SIZE=5`).
+  - Redis `QuotaManager` enforcing RPM/TPM/RPD (midnight PT reset) with deferred retry queue (`queue:ai:deferred`). **Never auto-switches to a paid API.**
 
-## Documentation
+## Verification
 
-- [Architecture Specification](docs/ARCHITECTURE.md)
-- [Progress & Outstanding Tasks](PROGRESS.md)
+- Backend (`backend/`): `pytest -v` (**34/34 passed, 0 warnings**).
+- iOS 26.0+ App (`ios-app/`): `tsc --noEmit` (0 errors), Jest (**5/5 suites, 9/9 tests passed**), `expo export --platform ios` (clean Hermes bundle).
+- Live Monitoring Dashboard: `GET /api/v1/monitoring/dashboard` and System tab in the iOS app.
 
-## Quick Start (Backend)
-
-```bash
-cd backend
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
-alembic upgrade head
-python -m app.scripts.seed_tickers
-pytest -v
-uvicorn app.main:app --host 0.0.0.0 --port 8000
-```
-
-## Quick Start (iOS 26.0+ Client)
-
-```bash
-cd ios-app
-npm install
-npx tsc --noEmit
-npm test -- --watchAll=false
-npx expo config --type public
-```
-
-See [PROGRESS.md](PROGRESS.md) for current verification status and remaining live-credential / EAS iOS 26 build steps.
+See [PROGRESS.md](PROGRESS.md) and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for full details.

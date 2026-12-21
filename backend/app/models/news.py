@@ -44,8 +44,8 @@ class NewsArticle(Base):
     __tablename__ = "news_articles"
     __table_args__ = (
         CheckConstraint(
-            "provider IN ('benzinga', 'finnhub', 'synthetic_fixture')",
-            name="ck_news_articles_provider",
+            "char_length(provider) >= 2",
+            name="ck_news_articles_provider_nonempty",
         ),
         UniqueConstraint("provider", "external_id", name="uq_news_provider_external"),
         Index("idx_news_published", "published_at"),

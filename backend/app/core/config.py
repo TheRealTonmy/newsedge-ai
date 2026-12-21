@@ -6,9 +6,22 @@ from typing import Optional
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+# Verified Google AI Studio Free-Tier Flash model limits (Dec 2026).
+# NOTE: gemini-2.5-flash and gemini-3.7-flash are deprecated.
+GEMINI_FREE_TIER_LIMITS: dict[str, dict[str, int]] = {
+    "gemini-3.5-flash-lite": {"rpm": 15, "tpm": 250_000, "rpd": 500},
+    "gemini-3.1-flash-lite": {"rpm": 15, "tpm": 250_000, "rpd": 500},
+    "gemini-3.8-flash": {"rpm": 5, "tpm": 250_000, "rpd": 20},
+}
+
 
 class Settings(BaseSettings):
-    """Typed runtime configuration loaded from environment variables / .env."""
+    """Typed runtime configuration — Free-First Architecture.
+
+    Required for live AI analysis: GEMINI_API_KEY (Google AI Studio Free Tier).
+    Optional (never required for startup): BENZINGA_API_KEY, FINNHUB_API_KEY,
+    MASSIVE_API_KEY, OPENAI_API_KEY.
+    """
 
     model_config = SettingsConfigDict(
         env_file=".env",
@@ -34,7 +47,28 @@ class Settings(BaseSettings):
     )
     redis_url: str = "redis://127.0.0.1:6379/0"
 
-    # News providers (Benzinga primary, Finnhub secondary)
+    # Primary AI Provider — Google Gemini Free Tier
+    ai_provider: str = "gemini"  # "gemini" (default free-tier) | "openai" (optional plugin)
+    gemini_api_key: Optional[str] = None
+    gemini_model: str = "gemini-3.5-flash-lite"
+    gemini_timeout_seconds: float = 25.0
+    gemini_max_batch_size: int = 5
+    gemini_rpm_limit: Optional[int] = None
+    gemini_tpm_limit: int = 250_000
+    gemini_rpd_limit: Optional[int] = None
+    ai_cache_ttl_seconds: int = 86_400
+
+    # Optional Secondary AI Provider (NEVER auto-switched from Gemini)
+    openai_api_key: Optional[str] = None
+    openai_model: str = "gpt-4o"
+    openai_timeout_seconds: float = 20.0
+
+    # Free Financial News Sources (active by default, zero API keys required)
+    enable_free_news_sources: bool = True
+    sec_edgar_user_agent: str = "NewsEdgeAIArchitect admin@newsedge.example.com"
+    news_poll_interval_seconds: int = 60
+
+    # Optional News Providers (never required)
     benzinga_api_key: Optional[str] = None
     benzinga_rest_url: str = "https://api.benzinga.com/api/v2/news"
     benzinga_ws_url: str = "wss://api.benzinga.com/api/v1/news/stream"
@@ -45,15 +79,14 @@ class Settings(BaseSettings):
     finnhub_ws_url: str = "wss://ws.finnhub.io"
     finnhub_poll_interval_seconds: int = 15
 
-    # Massive (formerly Polygon.io) market data
+    # Free Market Data Sources (active by default, zero API keys required)
+    enable_free_market_sources: bool = True
+    free_market_cache_ttl_seconds: int = 20
+
+    # Optional Market Data Provider (Massive — formerly Polygon.io)
     massive_api_key: Optional[str] = None
     massive_base_url: str = "https://api.massive.com"
     massive_cache_ttl_seconds: int = 5
-
-    # OpenAI catalyst extraction
-    openai_api_key: Optional[str] = None
-    openai_model: str = "gpt-4o"
-    openai_timeout_seconds: float = 20.0
 
     # Push notifications (Expo / APNs)
     expo_push_url: str = "https://exp.host/--/api/v2/push/send"
@@ -71,6 +104,14 @@ class Settings(BaseSettings):
     discord_webhook_url: Optional[str] = None
 
     @property
+    def gemini_configured(self) -> bool:
+        return bool(self.gemini_api_key and self.gemini_api_key.strip())
+
+    @property
+    def openai_configured(self) -> bool:
+        return bool(self.openai_api_key and self.openai_api_key.strip())
+
+    @property
     def benzinga_configured(self) -> bool:
         return bool(self.benzinga_api_key and self.benzinga_api_key.strip())
 
@@ -83,8 +124,18 @@ class Settings(BaseSettings):
         return bool(self.massive_api_key and self.massive_api_key.strip())
 
     @property
-    def openai_configured(self) -> bool:
-        return bool(self.openai_api_key and self.openai_api_key.strip())
+    def effective_gemini_rpm(self) -> int:
+        if self.gemini_rpm_limit is not None and self.gemini_rpm_limit > 0:
+            return self.gemini_rpm_limit
+        defaults = GEMINI_FREE_TIER_LIMITS.get(self.gemini_model, {})
+        return defaults.get("rpm", 5)
+
+    @property
+    def effective_gemini_rpd(self) -> int:
+        if self.gemini_rpd_limit is not None and self.gemini_rpd_limit > 0:
+            return self.gemini_rpd_limit
+        defaults = GEMINI_FREE_TIER_LIMITS.get(self.gemini_model, {})
+        return defaults.get("rpd", 20)
 
     @property
     def is_production(self) -> bool:

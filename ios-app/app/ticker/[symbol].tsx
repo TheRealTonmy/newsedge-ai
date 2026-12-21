@@ -145,7 +145,7 @@ export default function TickerDetailScreen() {
           </>
         ) : (
           <Text style={[styles.emptyText, { color: palette.textSecondary }]}>
-            Live market snapshot unavailable — configure MASSIVE_API_KEY on the backend.
+            Market snapshot not captured yet. Free Yahoo Finance / CNBC feeds populate automatically on the next catalyst event.
           </Text>
         )}
       </LiquidGlassSurface>

@@ -6,6 +6,7 @@ from typing import Literal, Optional
 from pydantic import BaseModel
 
 MarketSession = Literal["pre_market", "regular", "after_hours", "closed"]
+DataFreshness = Literal["real_time", "delayed", "cached", "synthetic", "unavailable"]
 
 
 class MarketSnapshotData(BaseModel):
@@ -31,6 +32,11 @@ class MarketSnapshotData(BaseModel):
     price_move_5m_pct: Optional[float] = None
     price_move_30m_pct: Optional[float] = None
     day_change_pct: Optional[float] = None
+    data_freshness: DataFreshness = "real_time"
+    delay_minutes: int = 0
+    as_of_timestamp: Optional[datetime] = None
+    served_from_cache: bool = False
+    cache_age_seconds: int = 0
     is_synthetic: bool = False
     data_source_label: Optional[str] = None
 

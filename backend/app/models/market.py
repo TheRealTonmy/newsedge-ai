@@ -12,6 +12,7 @@ from sqlalchemy import (
     Float,
     ForeignKey,
     Index,
+    Integer,
     Numeric,
     String,
 )
@@ -43,6 +44,10 @@ class MarketSnapshot(Base):
         CheckConstraint(
             "market_session IN ('pre_market', 'regular', 'after_hours', 'closed')",
             name="ck_market_snapshots_session",
+        ),
+        CheckConstraint(
+            "data_freshness IN ('real_time', 'delayed', 'cached', 'synthetic', 'unavailable')",
+            name="ck_market_snapshots_freshness",
         ),
         Index("idx_market_snapshots_symbol_time", "symbol", "captured_at"),
     )
@@ -78,5 +83,16 @@ class MarketSnapshot(Base):
     price_move_5m_pct: Mapped[float | None] = mapped_column(Float, nullable=True)
     price_move_30m_pct: Mapped[float | None] = mapped_column(Float, nullable=True)
     day_change_pct: Mapped[float | None] = mapped_column(Float, nullable=True)
+    data_freshness: Mapped[str] = mapped_column(
+        String(24), nullable=False, default="real_time"
+    )
+    delay_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    as_of_timestamp: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    served_from_cache: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False
+    )
+    cache_age_seconds: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     is_synthetic: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     data_source_label: Mapped[str | None] = mapped_column(String(64), nullable=True)

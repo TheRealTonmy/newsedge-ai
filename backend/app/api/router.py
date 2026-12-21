@@ -5,6 +5,7 @@ from fastapi import APIRouter
 from app.api.routes import (
     dev_replay,
     health,
+    monitoring,
     news,
     notifications,
     signals,
@@ -14,6 +15,7 @@ from app.api.routes import (
 
 api_router = APIRouter(prefix="/api/v1")
 api_router.include_router(health.router)
+api_router.include_router(monitoring.router)
 api_router.include_router(signals.router)
 api_router.include_router(news.router)
 api_router.include_router(tickers.router)

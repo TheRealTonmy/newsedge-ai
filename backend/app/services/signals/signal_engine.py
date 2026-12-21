@@ -188,13 +188,28 @@ class SignalEngine:
                     f"Illiquid trap: price ${price:.2f}, 20d $vol ${adv_dollar:,.0f}, "
                     f"spread {f'{spread:.2f}%' if spread is not None else 'n/a'}."
                 )
+            elif spread is None:
+                # Free OHLCV feeds omit L1 NBBO bid/ask quotes: require higher institutional tier!
+                if price >= 5.00 and adv_dollar >= 20_000_000:
+                    g5_passed = True
+                    liquidity_score = 0.85
+                    g5_detail = (
+                        f"Liquid ${adv_dollar:,.0f} 20d $vol tier (${price:.2f}); "
+                        "L1 bid/ask quote unavailable on free feed."
+                    )
+                else:
+                    liquidity_score = 0.45
+                    g5_detail = (
+                        f"L1 bid/ask spread unavailable on free feed and liquidity "
+                        f"(${price:.2f}, ${adv_dollar:,.0f} 20d $vol) below $5 / $20M tier."
+                    )
             else:
-                spread_ok = spread is not None and spread <= spread_limit
+                spread_ok = spread <= spread_limit
                 price_ok = price >= 2.00
                 adv_ok = adv_dollar >= 5_000_000
                 g5_passed = price_ok and adv_ok and spread_ok
                 if g5_passed:
-                    liquidity_score = 0.96 if (spread is not None and spread <= 0.15) else 0.84
+                    liquidity_score = 0.96 if spread <= 0.15 else 0.84
                     g5_detail = (
                         f"Liquid tape: ${price:.2f}, 20d $vol ${adv_dollar:,.0f}, "
                         f"spread {spread:.3f}%."
@@ -204,7 +219,7 @@ class SignalEngine:
                     g5_detail = (
                         f"Below institutional liquidity bar: ${price:.2f}, "
                         f"20d $vol ${adv_dollar:,.0f}, "
-                        f"spread {f'{spread:.2f}%' if spread is not None else 'n/a'} (limit {spread_limit:.2f}%)."
+                        f"spread {spread:.2f}% (limit {spread_limit:.2f}%)."
                     )
 
         # ------------------------------------------------------------------
@@ -235,6 +250,23 @@ class SignalEngine:
         else:
             risk_safety_score = 0.95
             g6_detail = "No dilution, regulatory, or going-concern risks detected."
+
+        # Delayed-tape honesty note (never pretend delayed data is real-time!)
+        delayed_tape_block = False
+        if (
+            snapshot is not None
+            and not snapshot.is_synthetic
+            and snapshot.delay_minutes >= 15
+            and snapshot.market_session in ("pre_market", "regular", "after_hours")
+        ):
+            delayed_tape_block = True
+            g3_passed = False
+            reaction_score = min(reaction_score, 0.55)
+            g3_detail = (
+                f"Delayed tape ({snapshot.delay_minutes}m delay): {g3_detail}"
+            )
+        elif snapshot is not None and snapshot.delay_minutes > 0:
+            g3_detail = f"Delayed tape ({snapshot.delay_minutes}m delay): {g3_detail}"
 
         # ------------------------------------------------------------------
         # Composite Score (0..100)
@@ -319,7 +351,6 @@ class SignalEngine:
                 and not illiquid_trap
             ):
                 signal_type = "BEARISH"
-                # Score bearish conviction by credibility, novelty, materiality, and reaction
                 composite = round(
                     min(
                         99.0,
@@ -349,6 +380,12 @@ class SignalEngine:
         elif cred_score < 0.50 and catalyst.direction == "BULLISH":
             signal_type = "AVOID"
             primary_reason = f"Low-credibility bullish claim rejected: {g1_detail}"
+        elif delayed_tape_block and catalyst.direction == "BULLISH":
+            signal_type = "WATCH"
+            primary_reason = (
+                f"Market data is delayed by {snapshot.delay_minutes}m; downgraded from BUY "  # type: ignore[union-attr]
+                "to WATCH to avoid acting on stale price tape."
+            )
         elif (
             catalyst.direction == "BULLISH"
             and ticker_role == "primary"

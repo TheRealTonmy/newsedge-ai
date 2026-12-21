@@ -143,6 +143,11 @@ async def ticker_overview(
                 if snap.avg_daily_dollar_volume_20d is not None
                 else None
             ),
+            "data_freshness": snap.data_freshness,
+            "delay_minutes": snap.delay_minutes,
+            "as_of_timestamp": snap.as_of_timestamp.isoformat() if snap.as_of_timestamp else None,
+            "served_from_cache": snap.served_from_cache,
+            "cache_age_seconds": snap.cache_age_seconds,
             "is_synthetic": snap.is_synthetic,
             "data_source_label": snap.data_source_label,
         }

@@ -18,22 +18,31 @@ from app.core.redis import (
 )
 from app.core.security import RedisRateLimitMiddleware, SecurityHeadersMiddleware
 from app.services.ingestion.benzinga import BenzingaAdapter
+from app.services.ingestion.company_ir import CompanyIRWireAdapter
+from app.services.ingestion.financial_rss import FinancialRssAdapter
 from app.services.ingestion.finnhub import FinnhubAdapter
 from app.services.ingestion.orchestrator import IngestionOrchestrator
+from app.services.ingestion.sec_edgar import SecEdgarAdapter
 from app.services.pipeline.stream_pipeline import StreamPipeline
 
 logger = logging.getLogger(__name__)
 
 
 async def _background_worker_loop(stop_event: asyncio.Event) -> None:
-    """Poll configured live news adapters and drain Redis Streams continuously."""
+    """Poll free authoritative news sources (+ optional providers) and drain Redis Streams."""
     settings = get_settings()
+    redis = get_redis_client()
     orchestrator = IngestionOrchestrator(
-        primary=BenzingaAdapter(settings),
-        secondary=FinnhubAdapter(settings),
+        providers=[
+            SecEdgarAdapter(settings, redis=redis),
+            CompanyIRWireAdapter(settings, redis=redis),
+            FinancialRssAdapter(settings),
+            FinnhubAdapter(settings),  # optional
+            BenzingaAdapter(settings),  # optional
+        ],
+        redis=redis,
     )
     pipeline = StreamPipeline(settings)
-    redis = get_redis_client()
     session_factory = get_session_factory()
 
     while not stop_event.is_set():
@@ -45,7 +54,7 @@ async def _background_worker_loop(stop_event: asyncio.Event) -> None:
                 await pipeline.drain_all_stages(session, redis, consumer_name="bg-worker")
         except Exception as exc:
             logger.exception("Background worker tick failed: %s", exc)
-        await asyncio.sleep(max(5, settings.benzinga_poll_interval_seconds))
+        await asyncio.sleep(max(15, settings.news_poll_interval_seconds))
 
 
 @asynccontextmanager
@@ -83,11 +92,12 @@ async def lifespan(_app: FastAPI):
 def create_app() -> FastAPI:
     settings = get_settings()
     app = FastAPI(
-        title="NEWSEDGE AI API",
-        version="1.0.0",
+        title="NEWSEDGE AI Architect API",
+        version="2.0.0",
         description=(
-            "Real-time financial news intelligence and advisory-only trading signal engine "
-            "(iOS 26.0+ backend). Never executes trades."
+            "Free-first real-time financial news intelligence powered by Google Gemini "
+            "Free Tier, SEC EDGAR, official IR/RSS wires, Yahoo/CNBC market data, and "
+            "deterministic 6-Gate advisory signals. Never executes trades."
         ),
         lifespan=lifespan,
     )

@@ -1,5 +1,6 @@
 import {
   BackendHealth,
+  MonitoringDashboard,
   NewsArticle,
   NotificationDelivery,
   NotificationPreferences,
@@ -42,6 +43,10 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
 export const apiClient = {
   getHealth(baseUrl: string): Promise<BackendHealth> {
     return requestJson<BackendHealth>(buildUrl(baseUrl, '/api/v1/health'));
+  },
+
+  getMonitoringDashboard(baseUrl: string): Promise<MonitoringDashboard> {
+    return requestJson<MonitoringDashboard>(buildUrl(baseUrl, '/api/v1/monitoring/dashboard'));
   },
 
   getSignals(

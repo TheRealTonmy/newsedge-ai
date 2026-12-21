@@ -94,8 +94,8 @@ export default function BreakingWireScreen() {
               No Breaking Articles Yet
             </Text>
             <Text style={[styles.emptyBody, { color: palette.textSecondary }]}>
-              Connect Benzinga or Finnhub API credentials on the backend to populate the
-              live deduplicated news wire, or trigger Synthetic Replay in System settings.
+              Waiting for the next poll from free SEC EDGAR (8-K/6-K/S-3), Company IR
+              wires, FDA releases, MarketWatch, CNBC, and Yahoo Finance RSS feeds.
             </Text>
           </View>
         }

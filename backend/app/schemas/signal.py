@@ -32,16 +32,25 @@ SignalType = Literal["BUY", "WATCH", "AVOID", "BEARISH"]
 ConfidenceTier = Literal["HIGH", "MEDIUM", "LOW"]
 
 
-class CatalystExtraction(BaseModel):
-    """Strict structured output contract for OpenAI catalyst analysis.
+UrgencyTier = Literal["IMMEDIATE", "HIGH", "STANDARD", "LOW_RECAP"]
 
-    OpenAI MUST NOT emit BUY/SELL recommendations — only structured catalyst facts.
+
+class CatalystExtraction(BaseModel):
+    """Strict structured output contract for Gemini (and optional AI plugins).
+
+    AI providers MUST NOT emit BUY/SELL recommendations — only structured catalyst facts.
     """
 
     catalyst_type: CatalystType
     direction: CatalystDirection
     materiality_score: float = Field(ge=0.0, le=100.0)
     priced_in_assessment: PricedInAssessment
+    sentiment_score: float = Field(default=0.0, ge=-1.0, le=1.0)
+    is_breaking_news: bool = True
+    urgency_tier: UrgencyTier = "STANDARD"
+    stock_impact_score: float = Field(default=50.0, ge=0.0, le=100.0)
+    is_official_announcement: bool = False
+    is_market_moving: bool = True
     has_dilution_risk: bool = False
     has_regulatory_risk: bool = False
     has_going_concern_risk: bool = False
@@ -49,6 +58,15 @@ class CatalystExtraction(BaseModel):
     risk_factors: list[str] = Field(default_factory=list)
     reasoning_summary: str
     llm_confidence: float = Field(ge=0.0, le=1.0)
+
+
+class BatchCatalystItem(BaseModel):
+    item_id: str
+    analysis: CatalystExtraction
+
+
+class BatchCatalystResponse(BaseModel):
+    items: list[BatchCatalystItem]
 
 
 class GateCheckResult(BaseModel):
@@ -86,12 +104,19 @@ class TradingSignalOut(BaseModel):
     headline: str
     source_name: str
     source_url: Optional[str] = None
+    ai_provider_model: Optional[str] = None
     signal_type: SignalType
     composite_score: float
     confidence_tier: ConfidenceTier
     catalyst_type: str
     catalyst_direction: str
     materiality_score: float
+    sentiment_score: float = 0.0
+    is_breaking_news: bool = True
+    urgency_tier: str = "STANDARD"
+    stock_impact_score: float = 50.0
+    is_official_announcement: bool = False
+    is_market_moving: bool = False
     credibility_score: float
     novelty_score: float
     reaction_score: float
@@ -115,6 +140,11 @@ class TradingSignalOut(BaseModel):
     bid_ask_spread_pct: Optional[float] = None
     avg_daily_dollar_volume_20d: Optional[float] = None
     market_session: Optional[str] = None
+    market_data_provider: Optional[str] = None
+    data_freshness: Optional[str] = "unavailable"
+    delay_minutes: int = 0
+    served_from_cache: bool = False
+    cache_age_seconds: int = 0
     advisory_only: bool = True
     is_synthetic: bool = False
     data_source_label: Optional[str] = None

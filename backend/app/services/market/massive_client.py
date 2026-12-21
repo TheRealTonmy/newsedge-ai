@@ -91,6 +91,11 @@ def build_synthetic_snapshot(symbol: str, data: dict[str, Any]) -> MarketSnapsho
         price_move_5m_pct=data.get("price_move_5m_pct"),
         price_move_30m_pct=data.get("price_move_30m_pct"),
         day_change_pct=data.get("day_change_pct"),
+        data_freshness="synthetic",
+        delay_minutes=0,
+        as_of_timestamp=datetime.now(timezone.utc),
+        served_from_cache=False,
+        cache_age_seconds=0,
         is_synthetic=True,
         data_source_label=SYNTHETIC_DATA_LABEL,
     )
@@ -103,6 +108,10 @@ class MassiveMarketDataClient:
     When MASSIVE_API_KEY is missing, fetch_ticker_snapshot ALWAYS returns None.
     It never invents or randomizes stock prices, spreads, or volumes.
     """
+
+    provider_id = "massive"
+    is_free = False
+    is_optional = True
 
     def __init__(
         self,

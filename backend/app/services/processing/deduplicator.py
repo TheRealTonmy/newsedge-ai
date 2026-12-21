@@ -47,9 +47,10 @@ _STOPWORDS = {
 }
 
 _TIER_1_SOURCES = (
-    "reuters", "bloomberg", "wsj", "wall street journal", "sec filing",
-    "sec.gov", "fda", "dow jones", "cnbc", "financial times", "associated press",
-    "business wire", "globe newswire", "globenewswire",
+    "sec edgar", "sec press releases", "reuters", "bloomberg", "wsj",
+    "wall street journal", "sec filing", "sec.gov", "fda", "dow jones",
+    "cnbc", "financial times", "associated press", "business wire",
+    "globe newswire", "globenewswire", "company ir feed",
 )
 _TIER_2_SOURCES = (
     "benzinga", "pr newswire", "barron", "marketwatch", "yahoo finance",
@@ -62,7 +63,10 @@ def score_source_credibility(
 ) -> tuple[int, float]:
     """Return (tier 1-3, credibility_score 0..1)."""
     lowered = source_name.lower()
-    if any(name in lowered for name in _TIER_1_SOURCES):
+    if provider == "sec_edgar" or "sec edgar" in lowered:
+        base = 0.98
+        tier = 1
+    elif any(name in lowered for name in _TIER_1_SOURCES):
         base = 0.94
         tier = 1
     elif provider == "benzinga" or any(name in lowered for name in _TIER_2_SOURCES):

@@ -11,7 +11,7 @@ SYNTHETIC_DATA_LABEL = "[SYNTHETIC TEST DATA]"
 class RawNewsEvent(BaseModel):
     """Normalized breaking news payload emitted by all ingestion adapters."""
 
-    provider: Literal["benzinga", "finnhub", "synthetic_fixture"]
+    provider: str
     external_id: str
     url: Optional[str] = None
     headline: str

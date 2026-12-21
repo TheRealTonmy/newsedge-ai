@@ -1,27 +1,34 @@
-# NEWSEDGE AI — Progress Report & Outstanding Tasks
+# NEWSEDGE AI Architect — Progress Report & Verification Status
 
 **Last Updated**: 2026-12-21  
-**Lead Orchestrator**: Carbon High  
-**Implementation**: Neon High  
+**Architecture Mode**: **Free-First (`GEMINI_API_KEY` primary; zero mandatory Benzinga/OpenAI/Finnhub/Massive keys)**  
 **Target Platform**: iOS 26.0+ exclusive (Expo SDK 58 / React Native 0.88.2 / TypeScript)
 
 ## Milestone Status
 
-| # | Priority / Milestone | Status | Verification Evidence |
-|---|----------------------|--------|-----------------------|
-| 1 | Architecture, Schema, Pipeline & iOS 26 Design Spec | Verified | `docs/ARCHITECTURE.md`, `architecture_and_plan.md` |
-| 2 | PostgreSQL 16 + Redis 7 Streams + Alembic Schema + 64-Ticker Seed | Verified | `pytest tests/test_infra_schema.py` (4/4 passed); `alembic upgrade head` (`0001_initial_newsedge_schema`) |
-| 3 | Live News Ingestion (Benzinga/Finnhub), Dedup & Ticker Extraction | Verified | `pytest tests/test_ingestion_dedup_tickers.py` (5/5 passed) |
-| 4 | Massive Market Data Client (`RVOL`, `ATR-14`, Spread, Liquidity) | Verified | `pytest tests/test_market_data.py` (4/4 passed) |
-| 5 | OpenAI Catalyst Analyzer & 6-Gate Quantitative Signal Engine | Verified | `pytest tests/test_signal_engine.py` (9/9 passed) |
-| 6 | Redis Streams Pipeline, FastAPI REST/WS, Push Alerts & Security | Verified | `pytest -v` (**28/28 passed**, 0 failed in 6.15s); live daemon smoke test (`/api/v1/health`, `/signals`, `/tickers`, `/ws/v1/stream`) |
-| 7 | iOS 26.0+ Expo SDK 58 TypeScript App (Liquid Glass, 5 Tabs, Details) | Verified (JS/Config/Prebuild) | `tsc --noEmit` (0 errors); Jest (4/4 suites, 7/7 tests passed); `expo config --type public` (`deploymentTarget: "26.0"`, `platforms: ["ios"]`); `expo prebuild --platform ios --no-install` (`IPHONEOS_DEPLOYMENT_TARGET = 26.0` on app targets); `expo export --platform ios` (2.6 MB Hermes bundle, 1,231 modules) |
-| 8 | Live Backend Daemon & Local Git Repository | Verified | Daemon running on `127.0.0.1:8000`; clean initial commit on `main` |
-| 9 | Phase 2 — Discord Outbound Signal Integration | Deferred (Phase 2) | `DISCORD_WEBHOOK_URL` hook reserved in config & health endpoint |
+| # | Milestone | Status | Verification Evidence |
+|---|-----------|--------|-----------------------|
+| 1 | Gemini Free-Tier Migration (`google-genai 3.12.0`, `openai` uninstalled) | Verified | `pip uninstall -y openai`, `google-genai 3.12.0` installed; default `gemini-3.5-flash-lite` (verified 15 RPM / 250K TPM / 500 RPD free tier) |
+| 2 | Mandatory Benzinga & OpenAI Dependencies Removed | Verified | App starts cleanly & `GET /api/v1/health` returns `status: "ok"` with `benzinga_configured: false`, `openai_configured: false` |
+| 3 | Free Financial News Integration (SEC EDGAR, Company IR Wires, FDA, MarketWatch, CNBC, Yahoo Ticker RSS) | Verified Live | Live smoke: SEC EDGAR `105` filings, Financial RSS `99` articles; background worker ingested `364` live raw items (`stream:dlq: 0`) |
+| 4 | Free Market Data Router & Freshness Honesty (`YahooFinance` -> `CNBC` -> optional `Massive`/`Finnhub`) | Verified Live | Live smoke: `NVDA` Yahoo `141.22` (`rvol=1.143`, `atr14=7.8043`, `spread=None`), CNBC `140.15` (`pre_market`); delayed-tape downgrade (`BUY -> WATCH` at `>=15m` delay) verified |
+| 5 | Free-Tier Quota Guard, Redis Cache, Batching & Deferred Retry Queue | Verified | `QuotaManager` (midnight PT reset), cluster/hash cache, deterministic pre-filter, batch size 5, `queue:ai:deferred` recovery, zero paid fallback |
+| 6 | Alembic Migration `0002_free_first_architecture` + Monitoring Dashboard API | Verified | `alembic upgrade head` succeeded; `GET /api/v1/monitoring/dashboard` verified live |
+| 7 | Full Backend Test Suite (`pytest -v`) | Verified | **34/34 passed, 0 failed, 0 warnings** (7.28s) |
+| 8 | iOS 26.0+ App Monitoring Dashboard & `FreshnessBadge` | Verified (JS/Config/Export) | `tsc --noEmit` (**0 errors**); Jest (**5/5 suites, 9/9 tests passed**); `expo export --platform ios` (2.6 MB Hermes bundle, 1,232 modules) |
+| 9 | Phase 2 — Discord Outbound Signal Worker | Deferred (Phase 2) | `DISCORD_WEBHOOK_URL` hook reserved |
 
-## Outstanding External Tasks (Not Yet Claimed Complete)
+## Verified Gemini Free-Tier Model Limits (Google AI Studio, Dec 2026)
 
-1. **Live Provider API Keys**: `BENZINGA_API_KEY`, `FINNHUB_API_KEY`, `MASSIVE_API_KEY`, and `OPENAI_API_KEY` are not yet set in this environment. All live connectors degrade gracefully and report `"unconfigured"` without fabricating news, prices, or AI outputs.
-2. **Native iOS 26 Binary / Simulator Runtime Verification**: This VM runs Ubuntu 24.04 Linux without Xcode 26 or an iOS 26 Simulator. Full iOS 26 compatibility is **NOT yet claimed** until an `.ipa` or simulator build is compiled via **Expo EAS Build** (`eas.json` configured with `development-simulator`, `preview`, and `production` profiles) or macOS Xcode 26 and tested on an iOS 26 simulator or physical iPhone. Note: Expo prebuild sets `IPHONEOS_DEPLOYMENT_TARGET = 26.0` on the main app Debug/Release targets and `"ios.deploymentTarget": "26.0"` in `Podfile.properties.json`, while the Xcode project-level template default lines remain `16.4` — verify CocoaPods target alignment during the first EAS/Xcode 26 build.
-3. **Production Push Notifications**: APNs device push token acquisition requires a physical iOS 26+ device and Apple Developer signing credentials via EAS.
-4. **Phase 2 Discord Alerts**: Implement dedicated Redis Streams consumer (`cg:discord`) delivering formatted advisory embeds using environment-configured `DISCORD_WEBHOOK_URL`.
+| Model | Free Tier Price | RPM | Input TPM | RPD (Resets Midnight PT) | Status |
+|-------|----------------|-----|-----------|--------------------------|--------|
+| **`gemini-3.5-flash-lite`** *(Default)* | `$0.00 / $0.00` | 15 | 250,000 | 500 | Active |
+| `gemini-3.1-flash-lite` | `$0.00 / $0.00` | 15 | 250,000 | 500 | Active |
+| `gemini-3.8-flash` | `$0.00 / $0.00` | 5 | 250,000 | 20 | Active |
+| `gemini-2.5-flash`, `gemini-3.7-flash` | — | — | — | — | Deprecated (avoid) |
+
+## Remaining External Items (Not Yet Claimed Complete)
+
+1. **`GEMINI_API_KEY`**: Not yet set in this VM environment — add your free Google AI Studio key below to enable live Gemini catalyst extraction. Free news ingestion and market data are already running live.
+2. **Native iOS 26 Binary / Simulator Runtime Verification**: Still requires Expo EAS Build or macOS Xcode 26 to compile `.ipa` and verify runtime on an iOS 26 simulator or physical iPhone.
+3. **Phase 2 Discord Alerts**: Dedicated Redis consumer (`cg:discord`) for outbound alert embeds.

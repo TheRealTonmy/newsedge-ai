@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   Pressable,
   ScrollView,
@@ -9,6 +9,7 @@ import {
   View,
 } from 'react-native';
 import * as Haptics from 'expo-haptics';
+import { MonitoringDashboard } from '@/types/api';
 import { useAppTheme } from '@/theme/useAppTheme';
 import { ThemeOverride, useNewsEdgeStore } from '@/store/useNewsEdgeStore';
 import { apiClient } from '@/services/apiClient';
@@ -32,22 +33,32 @@ export default function SettingsScreen() {
   const setNews = useNewsEdgeStore((s) => s.setNews);
 
   const [urlDraft, setUrlDraft] = useState(apiBaseUrl);
+  const [dashboard, setDashboard] = useState<MonitoringDashboard | null>(null);
   const [replayMsg, setReplayMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const refreshHealth = async () => {
+  const refreshMonitoring = useCallback(async (targetUrl?: string) => {
+    const base = (targetUrl ?? urlDraft).trim();
     setBusy(true);
     try {
-      setApiBaseUrl(urlDraft.trim());
-      const res = await apiClient.getHealth(urlDraft.trim());
-      setHealth(res);
+      setApiBaseUrl(base);
+      const [h, dash] = await Promise.all([
+        apiClient.getHealth(base),
+        apiClient.getMonitoringDashboard(base),
+      ]);
+      setHealth(h);
+      setDashboard(dash);
     } catch (err) {
-      setHealth(null);
       setReplayMsg(err instanceof Error ? err.message : 'Unable to reach backend.');
     } finally {
       setBusy(false);
     }
-  };
+  }, [setApiBaseUrl, setHealth, urlDraft]);
+
+  useEffect(() => {
+    refreshMonitoring(apiBaseUrl);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const handleSyntheticReplay = async () => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => undefined);
@@ -72,11 +83,162 @@ export default function SettingsScreen() {
     }
   };
 
+  const ai = dashboard?.ai_provider;
+
   return (
     <ScrollView
       style={[styles.container, { backgroundColor: palette.background }]}
       contentContainerStyle={styles.content}
     >
+      {/* Active AI Provider & Free-Tier Quota Monitor */}
+      <LiquidGlassSurface style={styles.card}>
+        <Text style={[styles.cardTitle, { color: palette.textPrimary }]}>
+          AI Engine & Free-Tier Quota
+        </Text>
+        {ai ? (
+          <>
+            <View style={styles.pillGrid}>
+              <StatusPill
+                label={`${ai.provider_id.toUpperCase()} • ${ai.model}`}
+                ok={ai.configured}
+                muted={!ai.configured}
+              />
+              <StatusPill
+                label={ai.is_free_tier ? 'FREE TIER ($0)' : 'PAID TIER'}
+                ok={ai.is_free_tier}
+              />
+              <StatusPill
+                label={`RATE: ${ai.rate_limit_status.toUpperCase()}`}
+                ok={ai.rate_limit_status === 'ok'}
+              />
+            </View>
+            <View style={styles.metricsRow}>
+              <MetricBox
+                label="RPD USED"
+                value={ai.rpd_limit !== null ? `${ai.rpd_used}/${ai.rpd_limit}` : `${ai.rpd_used}`}
+                palette={palette}
+              />
+              <MetricBox
+                label="RPM USED"
+                value={ai.rpm_limit !== null ? `${ai.rpm_used}/${ai.rpm_limit}` : `${ai.rpm_used}`}
+                palette={palette}
+              />
+              <MetricBox
+                label="DEFERRED Q"
+                value={`${ai.deferred_queue_depth}`}
+                palette={palette}
+              />
+            </View>
+            <Text style={[styles.meta, { color: palette.textSecondary }]}>
+              Cache Hits: {ai.cache_hits} • Batched Savings: {ai.batched_items} • Deterministic Bypasses: {ai.deterministic_bypasses} • 429s: {ai.requests_429}
+            </Text>
+            <Text style={[styles.meta, { color: palette.textTertiary }]}>
+              Daily quota resets: {new Date(ai.quota_resets_at).toLocaleString()} (No auto-switch to paid APIs)
+            </Text>
+          </>
+        ) : (
+          <Text style={[styles.meta, { color: palette.textTertiary }]}>
+            Monitoring data unavailable. Ensure backend is running.
+          </Text>
+        )}
+      </LiquidGlassSurface>
+
+      {/* News Sources Monitoring */}
+      <LiquidGlassSurface style={styles.card}>
+        <Text style={[styles.cardTitle, { color: palette.textPrimary }]}>
+          News Providers (Free-First)
+        </Text>
+        {dashboard?.news_providers.map((p) => (
+          <View key={p.provider_id} style={[styles.provRow, { borderTopColor: palette.divider }]}>
+            <View style={styles.provInfo}>
+              <Text style={[styles.provName, { color: palette.textPrimary }]}>{p.label}</Text>
+              <Text style={[styles.provSub, { color: palette.textTertiary }]}>
+                {p.status.toUpperCase()} • {p.freshness_mode.toUpperCase()} • OK: {p.requests_ok} • Items: {p.items_fetched ?? 0}
+                {p.last_success_at ? ` • ${new Date(p.last_success_at).toLocaleTimeString()}` : ''}
+              </Text>
+            </View>
+            <StatusPill
+              label={p.configured ? 'ON' : p.is_optional ? 'OPT' : 'OFF'}
+              ok={p.configured}
+              muted={!p.configured && p.is_optional}
+            />
+          </View>
+        ))}
+      </LiquidGlassSurface>
+
+      {/* Market Data Monitoring */}
+      <LiquidGlassSurface style={styles.card}>
+        <Text style={[styles.cardTitle, { color: palette.textPrimary }]}>
+          Market Data Providers
+        </Text>
+        {dashboard?.market_providers.map((p) => (
+          <View key={p.provider_id} style={[styles.provRow, { borderTopColor: palette.divider }]}>
+            <View style={styles.provInfo}>
+              <Text style={[styles.provName, { color: palette.textPrimary }]}>{p.label}</Text>
+              <Text style={[styles.provSub, { color: palette.textTertiary }]}>
+                {p.status.toUpperCase()} • {p.freshness_mode.toUpperCase()} • Cache Hits: {p.cache_hits ?? 0}
+                {p.last_success_at ? ` • ${new Date(p.last_success_at).toLocaleTimeString()}` : ''}
+              </Text>
+            </View>
+            <StatusPill
+              label={p.configured ? 'ON' : p.is_optional ? 'OPT' : 'OFF'}
+              ok={p.configured}
+              muted={!p.configured && p.is_optional}
+            />
+          </View>
+        ))}
+      </LiquidGlassSurface>
+
+      {/* Feature Limitations & Unconfigured Optional Providers */}
+      {dashboard && dashboard.limitations.length > 0 && (
+        <LiquidGlassSurface style={styles.card}>
+          <Text style={[styles.cardTitle, { color: palette.watch }]}>
+            Active Provider Limitations
+          </Text>
+          {dashboard.limitations.map((msg, idx) => (
+            <Text key={idx} style={[styles.limitItem, { color: palette.textSecondary }]}>
+              • {msg}
+            </Text>
+          ))}
+        </LiquidGlassSurface>
+      )}
+
+      {/* Backend URL & Core Health */}
+      <LiquidGlassSurface style={styles.card}>
+        <Text style={[styles.cardTitle, { color: palette.textPrimary }]}>
+          Backend Endpoint & Core Health
+        </Text>
+        <TextInput
+          value={urlDraft}
+          onChangeText={setUrlDraft}
+          autoCapitalize="none"
+          autoCorrect={false}
+          style={[
+            styles.input,
+            {
+              backgroundColor: palette.surfaceElevated,
+              borderColor: palette.surfaceBorder,
+              color: palette.textPrimary,
+            },
+          ]}
+        />
+        <Pressable
+          onPress={() => refreshMonitoring()}
+          disabled={busy}
+          style={[styles.btn, { backgroundColor: palette.accent }]}
+        >
+          <Text style={styles.btnText}>Save & Refresh Monitoring Dashboard</Text>
+        </Pressable>
+        {health && (
+          <View style={styles.pillGrid}>
+            <StatusPill label={`PG: ${health.postgres}`} ok={health.postgres === 'ok'} />
+            <StatusPill label={`Redis: ${health.redis}`} ok={health.redis === 'ok'} />
+            <StatusPill label={`Mode: ${health.architecture_mode || 'free_first'}`} ok />
+          </View>
+        )}
+      </LiquidGlassSurface>
+
+      {/* Appearance */}
       <LiquidGlassSurface style={styles.card}>
         <Text style={[styles.cardTitle, { color: palette.textPrimary }]}>
           Appearance
@@ -110,64 +272,7 @@ export default function SettingsScreen() {
         </View>
       </LiquidGlassSurface>
 
-      <LiquidGlassSurface style={styles.card}>
-        <Text style={[styles.cardTitle, { color: palette.textPrimary }]}>
-          Backend Endpoint & Provider Health
-        </Text>
-        <TextInput
-          value={urlDraft}
-          onChangeText={setUrlDraft}
-          autoCapitalize="none"
-          autoCorrect={false}
-          style={[
-            styles.input,
-            {
-              backgroundColor: palette.surfaceElevated,
-              borderColor: palette.surfaceBorder,
-              color: palette.textPrimary,
-            },
-          ]}
-        />
-        <Pressable
-          onPress={refreshHealth}
-          disabled={busy}
-          style={[styles.btn, { backgroundColor: palette.accent }]}
-        >
-          <Text style={styles.btnText}>Save & Refresh System Health</Text>
-        </Pressable>
-
-        {health ? (
-          <View style={styles.pillGrid}>
-            <StatusPill label={`PG: ${health.postgres}`} ok={health.postgres === 'ok'} />
-            <StatusPill label={`Redis: ${health.redis}`} ok={health.redis === 'ok'} />
-            <StatusPill
-              label={`Benzinga: ${health.providers.benzinga_configured ? 'LIVE' : 'Unconfigured'}`}
-              ok={health.providers.benzinga_configured}
-              muted={!health.providers.benzinga_configured}
-            />
-            <StatusPill
-              label={`Finnhub: ${health.providers.finnhub_configured ? 'LIVE' : 'Unconfigured'}`}
-              ok={health.providers.finnhub_configured}
-              muted={!health.providers.finnhub_configured}
-            />
-            <StatusPill
-              label={`Massive: ${health.providers.massive_configured ? 'LIVE' : 'Unconfigured'}`}
-              ok={health.providers.massive_configured}
-              muted={!health.providers.massive_configured}
-            />
-            <StatusPill
-              label={`OpenAI: ${health.providers.openai_configured ? 'LIVE' : 'Unconfigured'}`}
-              ok={health.providers.openai_configured}
-              muted={!health.providers.openai_configured}
-            />
-          </View>
-        ) : (
-          <Text style={[styles.meta, { color: palette.textTertiary }]}>
-            Health status unavailable. Ensure FastAPI backend is running.
-          </Text>
-        )}
-      </LiquidGlassSurface>
-
+      {/* Developer Synthetic Replay Sandbox */}
       <LiquidGlassSurface style={styles.card}>
         <SyntheticBanner label="DEVELOPER SYNTHETIC REPLAY SANDBOX" />
         <Text style={[styles.cardTitle, { color: palette.textPrimary }]}>
@@ -175,8 +280,7 @@ export default function SettingsScreen() {
         </Text>
         <Text style={[styles.body, { color: palette.textSecondary }]}>
           Synthetic records are always excluded from live feeds by default and strictly
-          labeled [SYNTHETIC TEST DATA]. Use this sandbox to test the Redis Streams
-          pipeline and all 6 signal gates before live API keys are connected.
+          labeled [SYNTHETIC TEST DATA].
         </Text>
         <View style={styles.switchRow}>
           <Text style={[styles.switchLabel, { color: palette.textPrimary }]}>
@@ -206,9 +310,26 @@ export default function SettingsScreen() {
       </LiquidGlassSurface>
 
       <Text style={[styles.footer, { color: palette.textTertiary }]}>
-        NEWSEDGE AI • Min iOS Target: 26.0 • Advisory Only (Never Executes Trades)
+        NEWSEDGE AI Architect • Gemini Free-First • Min iOS 26.0 • Advisory Only
       </Text>
     </ScrollView>
+  );
+}
+
+function MetricBox({
+  label,
+  value,
+  palette,
+}: {
+  label: string;
+  value: string;
+  palette: ReturnType<typeof useAppTheme>;
+}) {
+  return (
+    <View style={[styles.metricBox, { backgroundColor: palette.surfaceElevated, borderColor: palette.surfaceBorder }]}>
+      <Text style={[styles.metricLabel, { color: palette.textTertiary }]}>{label}</Text>
+      <Text style={[styles.metricValue, { color: palette.textPrimary }]}>{value}</Text>
+    </View>
   );
 }
 
@@ -241,7 +362,29 @@ const styles = StyleSheet.create({
     marginBottom: 12,
   },
   btnText: { color: '#FFFFFF', fontSize: 14, fontWeight: '700' },
-  pillGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  pillGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 10 },
+  metricsRow: { flexDirection: 'row', gap: 8, marginBottom: 10 },
+  metricBox: {
+    flex: 1,
+    padding: 10,
+    borderRadius: 10,
+    borderWidth: StyleSheet.hairlineWidth,
+    alignItems: 'center',
+  },
+  metricLabel: { fontSize: 9, fontWeight: '700', letterSpacing: 0.4, marginBottom: 2 },
+  metricValue: { fontSize: 15, fontWeight: '800', fontVariant: ['tabular-nums'] },
+  provRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingVertical: 9,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    gap: 8,
+  },
+  provInfo: { flex: 1 },
+  provName: { fontSize: 13, fontWeight: '700' },
+  provSub: { fontSize: 11, marginTop: 2, fontVariant: ['tabular-nums'] },
+  limitItem: { fontSize: 12, lineHeight: 18, marginBottom: 4 },
   switchRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -249,7 +392,7 @@ const styles = StyleSheet.create({
     marginBottom: 12,
   },
   switchLabel: { fontSize: 14, fontWeight: '600' },
-  meta: { fontSize: 12, lineHeight: 17 },
+  meta: { fontSize: 11, lineHeight: 16, marginTop: 3 },
   footer: {
     textAlign: 'center',
     fontSize: 11,

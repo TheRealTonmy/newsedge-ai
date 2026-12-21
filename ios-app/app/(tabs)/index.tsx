@@ -146,9 +146,9 @@ export default function LiveSignalsScreen() {
             </Text>
             <Text style={[styles.emptyBody, { color: palette.textSecondary }]}>
               No live signals have been emitted yet. NEWSEDGE AI never displays invented
-              news or prices. Configure Benzinga, Finnhub, Massive, and OpenAI keys on the
-              backend, or inspect the 6-Gate pipeline using the clearly labeled Synthetic
-              Replay Sandbox in the System tab.
+              news or prices. Free SEC EDGAR, Company IR, RSS wires, and Yahoo/CNBC market
+              data run with zero paid keys; set GEMINI_API_KEY on the backend to enable
+              free-tier AI catalyst analysis, or use the Synthetic Replay Sandbox in System.
             </Text>
           </View>
         }

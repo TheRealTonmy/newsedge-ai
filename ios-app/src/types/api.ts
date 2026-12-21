@@ -20,12 +20,19 @@ export interface TradingSignal {
   headline: string;
   source_name: string;
   source_url: string | null;
+  ai_provider_model?: string | null;
   signal_type: SignalType;
   composite_score: number;
   confidence_tier: ConfidenceTier;
   catalyst_type: string;
   catalyst_direction: string;
   materiality_score: number;
+  sentiment_score?: number;
+  is_breaking_news?: boolean;
+  urgency_tier?: string;
+  stock_impact_score?: number;
+  is_official_announcement?: boolean;
+  is_market_moving?: boolean;
   credibility_score: number;
   novelty_score: number;
   reaction_score: number;
@@ -49,6 +56,11 @@ export interface TradingSignal {
   bid_ask_spread_pct: number | null;
   avg_daily_dollar_volume_20d: number | null;
   market_session: string | null;
+  market_data_provider?: string | null;
+  data_freshness?: string | null;
+  delay_minutes?: number;
+  served_from_cache?: boolean;
+  cache_age_seconds?: number;
   advisory_only: boolean;
   is_synthetic: boolean;
   data_source_label: string | null;
@@ -118,6 +130,11 @@ export interface TickerOverview {
     rvol: number | null;
     day_change_pct: number | null;
     avg_daily_dollar_volume_20d: number | null;
+    data_freshness?: string;
+    delay_minutes?: number;
+    as_of_timestamp?: string | null;
+    served_from_cache?: boolean;
+    cache_age_seconds?: number;
     is_synthetic: boolean;
     data_source_label: string | null;
   } | null;
@@ -129,6 +146,9 @@ export interface TickerOverview {
 export interface BackendHealth {
   status: 'ok' | 'degraded';
   service: string;
+  architecture_mode?: string;
+  active_ai_provider?: string;
+  gemini_model?: string;
   environment: string;
   advisory_only: boolean;
   ios_min_version: string;
@@ -136,6 +156,9 @@ export interface BackendHealth {
   redis: string;
   stream_depths: Record<string, number>;
   providers: {
+    gemini_configured?: boolean;
+    free_news_active?: boolean;
+    free_market_data_active?: boolean;
     benzinga_configured: boolean;
     finnhub_configured: boolean;
     massive_configured: boolean;
@@ -143,6 +166,61 @@ export interface BackendHealth {
   };
   allow_synthetic_replay: boolean;
   discord_phase2_configured: boolean;
+}
+
+export interface ProviderMonitorEntry {
+  provider_id: string;
+  label: string;
+  is_free: boolean;
+  is_optional: boolean;
+  configured: boolean;
+  status: string;
+  freshness_mode: string;
+  requests_ok: number;
+  requests_err: number;
+  items_fetched?: number;
+  cache_hits?: number;
+  rate_limit_status: string;
+  last_success_at: string | null;
+  last_error: string | null;
+}
+
+export interface MonitoringDashboard {
+  architecture_mode: string;
+  zero_unexpected_spend: boolean;
+  ai_provider: {
+    provider_id: string;
+    model: string;
+    is_free_tier: boolean;
+    configured: boolean;
+    status: string;
+    deferred_queue_depth: number;
+    auto_paid_fallback?: boolean;
+    requests_ok: number;
+    requests_429: number;
+    requests_err: number;
+    tokens_used: number;
+    cache_hits: number;
+    batched_items: number;
+    deterministic_bypasses: number;
+    rpm_used: number;
+    rpm_limit: number | null;
+    rpm_remaining: number | null;
+    tpm_used: number;
+    tpm_limit: number | null;
+    rpd_used: number;
+    rpd_limit: number | null;
+    rpd_remaining: number | null;
+    quota_resets_at: string;
+    rate_limit_status: string;
+    cooldown_until: string | null;
+    last_success_at: string | null;
+    last_error: string | null;
+  };
+  news_providers: ProviderMonitorEntry[];
+  market_providers: ProviderMonitorEntry[];
+  limitations: string[];
+  feature_availability: Record<string, boolean>;
 }
 
 export interface NotificationPreferences {

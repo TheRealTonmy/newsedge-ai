@@ -4,8 +4,11 @@ import logging
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
+import redis.asyncio as aioredis
+
 from app.schemas.news import RawNewsEvent
 from app.services.ingestion.base import NewsProviderAdapter
+from app.services.quota.quota_manager import QuotaManager
 
 logger = logging.getLogger(__name__)
 
@@ -30,7 +33,6 @@ class ProviderCircuitBreaker:
                 self.state = "HALF_OPEN"
                 return True
             return False
-        # HALF_OPEN allows a single probe
         return True
 
     def record_success(self) -> None:
@@ -47,73 +49,88 @@ class ProviderCircuitBreaker:
 
 @dataclass
 class IngestionOrchestrator:
-    """Coordinates Benzinga (primary) and Finnhub (secondary/failover) polling."""
+    """Provider-independent news orchestrator with free-first defaults and failover.
 
-    primary: NewsProviderAdapter
-    secondary: NewsProviderAdapter
-    primary_breaker: ProviderCircuitBreaker = field(default_factory=ProviderCircuitBreaker)
-    secondary_breaker: ProviderCircuitBreaker = field(default_factory=ProviderCircuitBreaker)
+    Supports both:
+    - `providers=[...]` registry (free SEC EDGAR, Company IR, Financial RSS, optional Finnhub/Benzinga)
+    - Legacy `(primary=..., secondary=...)` constructor signature for backwards compatibility.
+    """
+
+    providers: list[NewsProviderAdapter] = field(default_factory=list)
+    primary: NewsProviderAdapter | None = None
+    secondary: NewsProviderAdapter | None = None
+    breakers: dict[str, ProviderCircuitBreaker] = field(default_factory=dict)
     cursors: dict[str, str | None] = field(default_factory=dict)
+    redis: aioredis.Redis | None = None
+
+    def __post_init__(self) -> None:
+        if not self.providers:
+            if self.primary is not None:
+                self.providers.append(self.primary)
+            if self.secondary is not None:
+                self.providers.append(self.secondary)
+        for p in self.providers:
+            self.breakers.setdefault(p.provider_name, ProviderCircuitBreaker())
+
+    @property
+    def primary_breaker(self) -> ProviderCircuitBreaker:
+        if self.primary is not None:
+            return self.breakers[self.primary.provider_name]
+        return self.breakers[self.providers[0].provider_name]
+
+    @property
+    def secondary_breaker(self) -> ProviderCircuitBreaker:
+        if self.secondary is not None:
+            return self.breakers[self.secondary.provider_name]
+        if len(self.providers) > 1:
+            return self.breakers[self.providers[1].provider_name]
+        return self.primary_breaker
 
     async def poll_once(self) -> tuple[list[RawNewsEvent], dict[str, str]]:
-        """Poll primary and secondary adapters with automatic failover tracking."""
+        """Poll all configured providers cleanly with per-provider circuit breakers."""
         collected: list[RawNewsEvent] = []
         statuses: dict[str, str] = {}
+        quota = QuotaManager(self.redis) if self.redis is not None else None
+        prior_failed = False
 
-        primary_failed_or_open = False
-        if not self.primary.is_configured:
-            statuses[self.primary.provider_name] = "unconfigured"
-            primary_failed_or_open = True
-        elif not self.primary_breaker.allow_request():
-            statuses[self.primary.provider_name] = "circuit_open"
-            primary_failed_or_open = True
-        else:
-            try:
-                events, next_cursor = await self.primary.fetch_latest(
-                    self.cursors.get(self.primary.provider_name)
-                )
-                self.cursors[self.primary.provider_name] = next_cursor
-                self.primary_breaker.record_success()
-                collected.extend(events)
-                statuses[self.primary.provider_name] = f"ok:{len(events)}"
-            except Exception as exc:
-                self.primary_breaker.record_failure()
-                primary_failed_or_open = True
-                statuses[self.primary.provider_name] = (
-                    f"error:{self.primary_breaker.state}"
-                )
-                logger.warning(
-                    "Primary news provider %s failed (%s). Circuit=%s",
-                    self.primary.provider_name,
-                    exc,
-                    self.primary_breaker.state,
-                )
+        for idx, adapter in enumerate(self.providers):
+            name = adapter.provider_name
+            breaker = self.breakers.setdefault(name, ProviderCircuitBreaker())
 
-        # Always run secondary when configured for cross-source verification OR failover
-        if not self.secondary.is_configured:
-            statuses[self.secondary.provider_name] = "unconfigured"
-        elif not self.secondary_breaker.allow_request():
-            statuses[self.secondary.provider_name] = "circuit_open"
-        else:
+            if not adapter.is_configured:
+                statuses[name] = "unconfigured"
+                if idx == 0:
+                    prior_failed = True
+                continue
+
+            if not breaker.allow_request():
+                statuses[name] = "circuit_open"
+                if idx == 0:
+                    prior_failed = True
+                continue
+
             try:
-                events, next_cursor = await self.secondary.fetch_latest(
-                    self.cursors.get(self.secondary.provider_name)
-                )
-                self.cursors[self.secondary.provider_name] = next_cursor
-                self.secondary_breaker.record_success()
+                events, next_cursor = await adapter.fetch_latest(self.cursors.get(name))
+                self.cursors[name] = next_cursor
+                breaker.record_success()
                 collected.extend(events)
-                role = "failover_ok" if primary_failed_or_open else "ok"
-                statuses[self.secondary.provider_name] = f"{role}:{len(events)}"
+                prefix = "failover_ok" if (idx > 0 and prior_failed) else "ok"
+                statuses[name] = f"{prefix}:{len(events)}"
+                if quota is not None:
+                    await quota.record_provider_event(
+                        f"news:{name}", ok=True, items_fetched=len(events)
+                    )
             except Exception as exc:
-                self.secondary_breaker.record_failure()
-                statuses[self.secondary.provider_name] = (
-                    f"error:{self.secondary_breaker.state}"
-                )
+                breaker.record_failure()
+                if idx == 0:
+                    prior_failed = True
+                statuses[name] = f"error:{breaker.state}"
                 logger.warning(
-                    "Secondary news provider %s failed (%s). Circuit=%s",
-                    self.secondary.provider_name,
-                    exc,
-                    self.secondary_breaker.state,
+                    "News provider %s failed (%s). Circuit=%s", name, exc, breaker.state
                 )
+                if quota is not None:
+                    await quota.record_provider_event(
+                        f"news:{name}", ok=False, error=str(exc)
+                    )
 
         return collected, statuses

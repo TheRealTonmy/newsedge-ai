@@ -58,6 +58,17 @@ class CatalystAnalysis(Base):
     risk_factors: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
     reasoning_summary: Mapped[str] = mapped_column(Text, nullable=False)
     llm_confidence: Mapped[float] = mapped_column(Float, nullable=False)
+    sentiment_score: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    is_breaking_news: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    urgency_tier: Mapped[str] = mapped_column(
+        String(24), nullable=False, default="STANDARD"
+    )
+    stock_impact_score: Mapped[float] = mapped_column(Float, nullable=False, default=50.0)
+    is_official_announcement: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False
+    )
+    is_market_moving: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    served_from_cache: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     is_synthetic: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utcnow
