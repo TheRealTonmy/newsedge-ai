@@ -1,0 +1,545 @@
+from __future__ import annotations
+
+import logging
+import uuid
+from decimal import Decimal
+from typing import Any
+
+import redis.asyncio as aioredis
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.config import Settings
+from app.core.redis import (
+    CG_DEDUP,
+    CG_ENRICH,
+    CG_NOTIFY,
+    CG_SIGNAL,
+    STREAM_NEWS_DEDUPED,
+    STREAM_NEWS_ENRICHED,
+    STREAM_NEWS_RAW,
+    STREAM_SIGNALS_GENERATED,
+    ensure_stream_groups,
+    publish_realtime_event,
+    send_to_dlq,
+    xack_event,
+    xadd_event,
+    xreadgroup_events,
+)
+from app.models.market import MarketSnapshot, Ticker
+from app.models.news import ArticleTicker, NewsArticle, StoryCluster
+from app.models.signal import CatalystAnalysis, TradingSignal
+from app.schemas.market import MarketSnapshotData
+from app.schemas.news import SYNTHETIC_DATA_LABEL, NewsArticleOut, RawNewsEvent, TickerLinkOut
+from app.schemas.signal import TradingSignalOut
+from app.services.ai.catalyst_analyzer import CatalystAnalyzer
+from app.services.market.massive_client import (
+    MassiveMarketDataClient,
+    build_synthetic_snapshot,
+)
+from app.services.notifications.push_dispatcher import PushDispatcher
+from app.services.processing.deduplicator import NewsDeduplicator
+from app.services.processing.ticker_extractor import TickerExtractor
+from app.services.signals.signal_engine import SignalEngine
+
+logger = logging.getLogger(__name__)
+
+
+class StreamPipeline:
+    """Orchestrates the 4-stage Redis Streams intelligence pipeline.
+
+    Stage 1: stream:news:raw        -> cg:dedup  -> Dedup + Ticker Extract -> PostgreSQL + Pub/Sub + stream:news:deduped
+    Stage 2: stream:news:deduped    -> cg:enrich -> Massive Snapshot       -> PostgreSQL + stream:news:enriched
+    Stage 3: stream:news:enriched   -> cg:signal -> OpenAI + 6-Gate Engine -> PostgreSQL + Pub/Sub + stream:signals:generated
+    Stage 4: stream:signals:generated -> cg:notify -> Expo/APNs Push Dispatcher
+    """
+
+    def __init__(
+        self,
+        settings: Settings,
+        market_client: MassiveMarketDataClient | None = None,
+        catalyst_analyzer: CatalystAnalyzer | None = None,
+        signal_engine: SignalEngine | None = None,
+        push_dispatcher: PushDispatcher | None = None,
+    ) -> None:
+        self.settings = settings
+        self.deduplicator = NewsDeduplicator()
+        self.market_client = market_client or MassiveMarketDataClient(settings)
+        self.catalyst_analyzer = catalyst_analyzer or CatalystAnalyzer(settings)
+        self.signal_engine = signal_engine or SignalEngine()
+        self.push_dispatcher = push_dispatcher or PushDispatcher(settings)
+
+    async def enqueue_raw_news(
+        self, redis: aioredis.Redis, event: RawNewsEvent
+    ) -> str:
+        return await xadd_event(redis, STREAM_NEWS_RAW, event.model_dump(mode="json"))
+
+    async def drain_all_stages(
+        self,
+        session: AsyncSession,
+        redis: aioredis.Redis,
+        consumer_name: str = "worker-1",
+    ) -> dict[str, int]:
+        """Process all currently queued events across Stages 1 -> 4 deterministically."""
+        await ensure_stream_groups(redis)
+        counts = {
+            "raw_processed": 0,
+            "deduped_articles": 0,
+            "duplicates_dropped": 0,
+            "enriched_items": 0,
+            "signals_generated": 0,
+            "notifications_processed": 0,
+        }
+
+        # Stage 1: raw -> deduped
+        while True:
+            batch = await xreadgroup_events(
+                redis, STREAM_NEWS_RAW, CG_DEDUP, consumer_name, count=25, block_ms=20
+            )
+            if not batch:
+                break
+            for entry_id, payload in batch:
+                try:
+                    did_emit = await self._process_raw_entry(payload, session, redis)
+                    counts["raw_processed"] += 1
+                    if did_emit:
+                        counts["deduped_articles"] += 1
+                    else:
+                        counts["duplicates_dropped"] += 1
+                except Exception as exc:
+                    await session.rollback()
+                    logger.exception("Stage 1 error for %s: %s", entry_id, exc)
+                    await send_to_dlq(redis, STREAM_NEWS_RAW, entry_id, payload, str(exc))
+                finally:
+                    await xack_event(redis, STREAM_NEWS_RAW, CG_DEDUP, entry_id)
+
+        # Stage 2: deduped -> enriched
+        while True:
+            batch = await xreadgroup_events(
+                redis, STREAM_NEWS_DEDUPED, CG_ENRICH, consumer_name, count=25, block_ms=20
+            )
+            if not batch:
+                break
+            for entry_id, payload in batch:
+                try:
+                    emitted = await self._process_deduped_entry(payload, session, redis)
+                    counts["enriched_items"] += emitted
+                except Exception as exc:
+                    await session.rollback()
+                    logger.exception("Stage 2 error for %s: %s", entry_id, exc)
+                    await send_to_dlq(redis, STREAM_NEWS_DEDUPED, entry_id, payload, str(exc))
+                finally:
+                    await xack_event(redis, STREAM_NEWS_DEDUPED, CG_ENRICH, entry_id)
+
+        # Stage 3: enriched -> signals
+        while True:
+            batch = await xreadgroup_events(
+                redis, STREAM_NEWS_ENRICHED, CG_SIGNAL, consumer_name, count=25, block_ms=20
+            )
+            if not batch:
+                break
+            for entry_id, payload in batch:
+                try:
+                    emitted = await self._process_enriched_entry(payload, session, redis)
+                    counts["signals_generated"] += emitted
+                except Exception as exc:
+                    await session.rollback()
+                    logger.exception("Stage 3 error for %s: %s", entry_id, exc)
+                    await send_to_dlq(redis, STREAM_NEWS_ENRICHED, entry_id, payload, str(exc))
+                finally:
+                    await xack_event(redis, STREAM_NEWS_ENRICHED, CG_SIGNAL, entry_id)
+
+        # Stage 4: signals -> push notifications
+        while True:
+            batch = await xreadgroup_events(
+                redis, STREAM_SIGNALS_GENERATED, CG_NOTIFY, consumer_name, count=25, block_ms=20
+            )
+            if not batch:
+                break
+            for entry_id, payload in batch:
+                try:
+                    await self._process_signal_notify(payload, session, redis)
+                    counts["notifications_processed"] += 1
+                except Exception as exc:
+                    await session.rollback()
+                    logger.exception("Stage 4 error for %s: %s", entry_id, exc)
+                    await send_to_dlq(
+                        redis, STREAM_SIGNALS_GENERATED, entry_id, payload, str(exc)
+                    )
+                finally:
+                    await xack_event(redis, STREAM_SIGNALS_GENERATED, CG_NOTIFY, entry_id)
+
+        return counts
+
+    async def _process_raw_entry(
+        self,
+        payload: dict[str, Any],
+        session: AsyncSession,
+        redis: aioredis.Redis,
+    ) -> bool:
+        event = RawNewsEvent.model_validate(payload)
+        is_syn, syn_label = self.deduplicator.ensure_synthetic_label(event)
+
+        dedup_res = await self.deduplicator.evaluate(event, session, redis)
+        if dedup_res.is_exact_duplicate:
+            return False
+
+        universe = (await session.execute(select(Ticker).where(Ticker.is_active.is_(True)))).scalars().all()
+        extractor = TickerExtractor(list(universe))
+        extracted_tickers = extractor.extract(event)
+
+        article = NewsArticle(
+            id=uuid.uuid4(),
+            provider=event.provider,
+            external_id=event.external_id,
+            url=event.url,
+            url_hash=dedup_res.url_hash,
+            headline=event.headline,
+            teaser=event.teaser,
+            body=event.body,
+            author=event.author,
+            source_name=event.source_name,
+            source_credibility_tier=dedup_res.source_credibility_tier,
+            source_credibility_score=dedup_res.source_credibility_score,
+            published_at=event.published_at,
+            story_cluster_id=dedup_res.story_cluster_id,
+            novelty_score=dedup_res.novelty_score,
+            is_recap=dedup_res.is_recap,
+            is_synthetic=is_syn,
+            data_source_label=syn_label,
+        )
+        session.add(article)
+        await session.flush()
+
+        ticker_links_out: list[TickerLinkOut] = []
+        primary_symbols: list[dict[str, Any]] = []
+        for t in extracted_tickers:
+            link = ArticleTicker(
+                article_id=article.id,
+                symbol=t.symbol,
+                role=t.role,
+                confidence=t.confidence,
+                extraction_method=t.extraction_method,
+            )
+            session.add(link)
+            ticker_links_out.append(
+                TickerLinkOut(
+                    symbol=t.symbol,
+                    role=t.role,  # type: ignore[arg-type]
+                    confidence=t.confidence,
+                    extraction_method=t.extraction_method,
+                )
+            )
+            if t.role == "primary":
+                primary_symbols.append({"symbol": t.symbol, "role": t.role})
+
+        await session.commit()
+        await session.refresh(article)
+
+        cluster_count = dedup_res.cluster_article_count
+        if article.story_cluster_id:
+            cluster_row = await session.get(StoryCluster, article.story_cluster_id)
+            if cluster_row:
+                cluster_count = cluster_row.article_count
+
+        article_out = NewsArticleOut(
+            id=str(article.id),
+            provider=article.provider,
+            external_id=article.external_id,
+            url=article.url,
+            headline=article.headline,
+            teaser=article.teaser,
+            author=article.author,
+            source_name=article.source_name,
+            source_credibility_tier=article.source_credibility_tier,
+            source_credibility_score=article.source_credibility_score,
+            published_at=article.published_at,
+            ingested_at=article.ingested_at,
+            story_cluster_id=str(article.story_cluster_id) if article.story_cluster_id else None,
+            cluster_article_count=cluster_count,
+            novelty_score=article.novelty_score,
+            is_recap=article.is_recap,
+            is_synthetic=article.is_synthetic,
+            data_source_label=article.data_source_label,
+            tickers=ticker_links_out,
+        )
+        await publish_realtime_event(
+            redis, "news.created", article_out.model_dump(mode="json")
+        )
+
+        # Push each primary ticker linked article to Stage 2 enrichment
+        for target in primary_symbols[:3]:
+            await xadd_event(
+                redis,
+                STREAM_NEWS_DEDUPED,
+                {
+                    "article_id": str(article.id),
+                    "symbol": target["symbol"],
+                    "ticker_role": target["role"],
+                    "is_synthetic": is_syn,
+                    "synthetic_snapshot": event.synthetic_snapshot if is_syn else None,
+                    "synthetic_catalyst_hint": (
+                        event.synthetic_catalyst_hint if is_syn else None
+                    ),
+                },
+            )
+        return True
+
+    async def _process_deduped_entry(
+        self,
+        payload: dict[str, Any],
+        session: AsyncSession,
+        redis: aioredis.Redis,
+    ) -> int:
+        article_id = uuid.UUID(payload["article_id"])
+        symbol = str(payload["symbol"]).upper()
+        is_syn = bool(payload.get("is_synthetic", False))
+
+        snapshot_data: MarketSnapshotData | None = None
+        if is_syn and payload.get("synthetic_snapshot"):
+            snapshot_data = build_synthetic_snapshot(symbol, payload["synthetic_snapshot"])
+        else:
+            snapshot_data = await self.market_client.fetch_ticker_snapshot(symbol, redis=redis)
+
+        snapshot_id: str | None = None
+        if snapshot_data is not None:
+            snap_row = MarketSnapshot(
+                id=uuid.uuid4(),
+                symbol=symbol,
+                provider=snapshot_data.provider,
+                captured_at=snapshot_data.captured_at,
+                market_session=snapshot_data.market_session,
+                last_price=_dec(snapshot_data.last_price),
+                prev_close=_dec(snapshot_data.prev_close),
+                open_price=_dec(snapshot_data.open_price),
+                high_price=_dec(snapshot_data.high_price),
+                low_price=_dec(snapshot_data.low_price),
+                vwap=_dec(snapshot_data.vwap),
+                atr_14=_dec(snapshot_data.atr_14),
+                bid_price=_dec(snapshot_data.bid_price),
+                ask_price=_dec(snapshot_data.ask_price),
+                bid_ask_spread_pct=snapshot_data.bid_ask_spread_pct,
+                day_volume=snapshot_data.day_volume,
+                avg_daily_volume_20d=snapshot_data.avg_daily_volume_20d,
+                avg_daily_dollar_volume_20d=_dec(snapshot_data.avg_daily_dollar_volume_20d),
+                rvol=snapshot_data.rvol,
+                vol_5m_ratio=snapshot_data.vol_5m_ratio,
+                price_move_5m_pct=snapshot_data.price_move_5m_pct,
+                price_move_30m_pct=snapshot_data.price_move_30m_pct,
+                day_change_pct=snapshot_data.day_change_pct,
+                is_synthetic=snapshot_data.is_synthetic,
+                data_source_label=snapshot_data.data_source_label,
+            )
+            session.add(snap_row)
+            await session.commit()
+            snapshot_id = str(snap_row.id)
+
+        await xadd_event(
+            redis,
+            STREAM_NEWS_ENRICHED,
+            {
+                "article_id": str(article_id),
+                "symbol": symbol,
+                "ticker_role": payload.get("ticker_role", "primary"),
+                "market_snapshot_id": snapshot_id,
+                "snapshot": snapshot_data.model_dump(mode="json") if snapshot_data else None,
+                "is_synthetic": is_syn,
+                "synthetic_catalyst_hint": (
+                    payload.get("synthetic_catalyst_hint") if is_syn else None
+                ),
+            },
+        )
+        return 1
+
+    async def _process_enriched_entry(
+        self,
+        payload: dict[str, Any],
+        session: AsyncSession,
+        redis: aioredis.Redis,
+    ) -> int:
+        article_id = uuid.UUID(payload["article_id"])
+        symbol = str(payload["symbol"]).upper()
+        ticker_role = str(payload.get("ticker_role", "primary"))
+        is_syn = bool(payload.get("is_synthetic", False))
+
+        article = await session.get(NewsArticle, article_id)
+        if article is None:
+            return 0
+
+        existing_sig = await session.execute(
+            select(TradingSignal.id).where(
+                TradingSignal.article_id == article.id,
+                TradingSignal.symbol == symbol,
+            )
+        )
+        if existing_sig.scalar_one_or_none() is not None:
+            return 0
+
+        snapshot_data = (
+            MarketSnapshotData.model_validate(payload["snapshot"])
+            if payload.get("snapshot")
+            else None
+        )
+
+        analysis_res = await self.catalyst_analyzer.analyze(
+            symbol=symbol,
+            headline=article.headline,
+            teaser=article.teaser,
+            body=article.body,
+            source_name=article.source_name,
+            novelty_score=article.novelty_score,
+            is_recap=article.is_recap,
+            snapshot=snapshot_data,
+            is_synthetic=is_syn,
+            synthetic_hint=payload.get("synthetic_catalyst_hint") if is_syn else None,
+        )
+        if analysis_res is None:
+            # Live OpenAI key missing — never invent an analysis or signal
+            return 0
+
+        catalyst_ext, model_name = analysis_res
+        catalyst_row = CatalystAnalysis(
+            id=uuid.uuid4(),
+            article_id=article.id,
+            symbol=symbol,
+            model_name=model_name,
+            catalyst_type=catalyst_ext.catalyst_type,
+            direction=catalyst_ext.direction,
+            materiality_score=catalyst_ext.materiality_score,
+            priced_in_assessment=catalyst_ext.priced_in_assessment,
+            has_dilution_risk=catalyst_ext.has_dilution_risk,
+            has_regulatory_risk=catalyst_ext.has_regulatory_risk,
+            has_going_concern_risk=catalyst_ext.has_going_concern_risk,
+            key_facts=catalyst_ext.key_facts,
+            risk_factors=catalyst_ext.risk_factors,
+            reasoning_summary=catalyst_ext.reasoning_summary,
+            llm_confidence=catalyst_ext.llm_confidence,
+            is_synthetic=is_syn,
+        )
+        session.add(catalyst_row)
+        await session.flush()
+
+        eval_res = self.signal_engine.evaluate(
+            source_credibility_score=article.source_credibility_score,
+            source_name=article.source_name,
+            novelty_score=article.novelty_score,
+            is_recap=article.is_recap,
+            catalyst=catalyst_ext,
+            snapshot=snapshot_data,
+            ticker_role=ticker_role,
+        )
+
+        snap_uuid = (
+            uuid.UUID(payload["market_snapshot_id"])
+            if payload.get("market_snapshot_id")
+            else None
+        )
+        signal_row = TradingSignal(
+            id=uuid.uuid4(),
+            article_id=article.id,
+            catalyst_id=catalyst_row.id,
+            market_snapshot_id=snap_uuid,
+            symbol=symbol,
+            signal_type=eval_res.signal_type,
+            composite_score=eval_res.composite_score,
+            confidence_tier=eval_res.confidence_tier,
+            credibility_score=eval_res.credibility_score,
+            novelty_score=eval_res.novelty_score,
+            reaction_score=eval_res.reaction_score,
+            volume_score=eval_res.volume_score,
+            liquidity_score=eval_res.liquidity_score,
+            risk_safety_score=eval_res.risk_safety_score,
+            gate_passed_all=eval_res.gate_passed_all,
+            gate_audit={k: v.model_dump() for k, v in eval_res.gate_audit.items()},
+            primary_reason=eval_res.primary_reason,
+            advisory_only=True,
+            is_synthetic=is_syn,
+            data_source_label=SYNTHETIC_DATA_LABEL if is_syn else None,
+        )
+        session.add(signal_row)
+        await session.commit()
+        await session.refresh(signal_row)
+
+        ticker_row = await session.get(Ticker, symbol)
+        signal_out = TradingSignalOut(
+            id=str(signal_row.id),
+            article_id=str(article.id),
+            catalyst_id=str(catalyst_row.id),
+            market_snapshot_id=str(snap_uuid) if snap_uuid else None,
+            symbol=symbol,
+            company_name=ticker_row.company_name if ticker_row else None,
+            headline=article.headline,
+            source_name=article.source_name,
+            source_url=article.url,
+            signal_type=eval_res.signal_type,
+            composite_score=eval_res.composite_score,
+            confidence_tier=eval_res.confidence_tier,
+            catalyst_type=catalyst_ext.catalyst_type,
+            catalyst_direction=catalyst_ext.direction,
+            materiality_score=catalyst_ext.materiality_score,
+            credibility_score=eval_res.credibility_score,
+            novelty_score=eval_res.novelty_score,
+            reaction_score=eval_res.reaction_score,
+            volume_score=eval_res.volume_score,
+            liquidity_score=eval_res.liquidity_score,
+            risk_safety_score=eval_res.risk_safety_score,
+            gate_passed_all=eval_res.gate_passed_all,
+            gate_audit=eval_res.gate_audit,
+            primary_reason=eval_res.primary_reason,
+            reasoning_summary=catalyst_ext.reasoning_summary,
+            key_facts=catalyst_ext.key_facts,
+            risk_factors=catalyst_ext.risk_factors,
+            has_dilution_risk=catalyst_ext.has_dilution_risk,
+            has_regulatory_risk=catalyst_ext.has_regulatory_risk,
+            has_going_concern_risk=catalyst_ext.has_going_concern_risk,
+            last_price=snapshot_data.last_price if snapshot_data else None,
+            day_change_pct=snapshot_data.day_change_pct if snapshot_data else None,
+            price_move_5m_pct=snapshot_data.price_move_5m_pct if snapshot_data else None,
+            price_move_30m_pct=snapshot_data.price_move_30m_pct if snapshot_data else None,
+            rvol=snapshot_data.rvol if snapshot_data else None,
+            bid_ask_spread_pct=snapshot_data.bid_ask_spread_pct if snapshot_data else None,
+            avg_daily_dollar_volume_20d=(
+                snapshot_data.avg_daily_dollar_volume_20d if snapshot_data else None
+            ),
+            market_session=snapshot_data.market_session if snapshot_data else None,
+            advisory_only=True,
+            is_synthetic=is_syn,
+            data_source_label=SYNTHETIC_DATA_LABEL if is_syn else None,
+            created_at=signal_row.created_at,
+        )
+        await publish_realtime_event(
+            redis, "signal.created", signal_out.model_dump(mode="json")
+        )
+        await xadd_event(
+            redis,
+            STREAM_SIGNALS_GENERATED,
+            {
+                "signal_id": str(signal_row.id),
+                "headline": article.headline,
+                "is_synthetic": is_syn,
+            },
+        )
+        return 1
+
+    async def _process_signal_notify(
+        self,
+        payload: dict[str, Any],
+        session: AsyncSession,
+        redis: aioredis.Redis,
+    ) -> None:
+        signal_id = uuid.UUID(payload["signal_id"])
+        signal = await session.get(TradingSignal, signal_id)
+        if signal is None:
+            return
+        await self.push_dispatcher.dispatch_signal(
+            signal=signal,
+            headline=str(payload.get("headline", "")),
+            session=session,
+            redis=redis,
+        )
+
+
+def _dec(value: float | None) -> Decimal | None:
+    if value is None:
+        return None
+    return Decimal(str(round(value, 4)))

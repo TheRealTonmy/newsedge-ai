@@ -1,0 +1,172 @@
+import {
+  BackendHealth,
+  NewsArticle,
+  NotificationDelivery,
+  NotificationPreferences,
+  SignalType,
+  TickerItem,
+  TickerOverview,
+  TradingSignal,
+  WatchlistEntry,
+} from '@/types/api';
+
+function buildUrl(baseUrl: string, path: string, query?: Record<string, string | number | boolean | undefined>) {
+  const cleanBase = baseUrl.replace(/\/+$/, '');
+  const url = new URL(`${cleanBase}${path}`);
+  if (query) {
+    Object.entries(query).forEach(([k, v]) => {
+      if (v !== undefined && v !== null && v !== '') {
+        url.searchParams.set(k, String(v));
+      }
+    });
+  }
+  return url.toString();
+}
+
+async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(url, {
+    ...init,
+    headers: {
+      Accept: 'application/json',
+      'Content-Type': 'application/json',
+      ...(init?.headers || {}),
+    },
+  });
+  if (!response.ok) {
+    const text = await response.text().catch(() => '');
+    throw new Error(`HTTP ${response.status}: ${text || response.statusText}`);
+  }
+  return (await response.json()) as T;
+}
+
+export const apiClient = {
+  getHealth(baseUrl: string): Promise<BackendHealth> {
+    return requestJson<BackendHealth>(buildUrl(baseUrl, '/api/v1/health'));
+  },
+
+  getSignals(
+    baseUrl: string,
+    params: {
+      signalType?: SignalType | 'ALL';
+      symbol?: string;
+      includeSynthetic: boolean;
+      limit?: number;
+    }
+  ): Promise<{ items: TradingSignal[]; total: number; include_synthetic: boolean }> {
+    return requestJson(
+      buildUrl(baseUrl, '/api/v1/signals', {
+        signal_type: params.signalType && params.signalType !== 'ALL' ? params.signalType : undefined,
+        symbol: params.symbol,
+        include_synthetic: params.includeSynthetic,
+        limit: params.limit ?? 50,
+      })
+    );
+  },
+
+  getSignalById(baseUrl: string, id: string): Promise<TradingSignal> {
+    return requestJson<TradingSignal>(buildUrl(baseUrl, `/api/v1/signals/${id}`));
+  },
+
+  getNews(
+    baseUrl: string,
+    params: { symbol?: string; includeSynthetic: boolean; limit?: number }
+  ): Promise<{ items: NewsArticle[]; total: number; include_synthetic: boolean }> {
+    return requestJson(
+      buildUrl(baseUrl, '/api/v1/news', {
+        symbol: params.symbol,
+        include_synthetic: params.includeSynthetic,
+        limit: params.limit ?? 50,
+      })
+    );
+  },
+
+  getTickers(
+    baseUrl: string,
+    params: { q?: string; includeSynthetic: boolean }
+  ): Promise<TickerItem[]> {
+    return requestJson<TickerItem[]>(
+      buildUrl(baseUrl, '/api/v1/tickers', {
+        q: params.q,
+        include_synthetic: params.includeSynthetic,
+        limit: 100,
+      })
+    );
+  },
+
+  getTickerOverview(
+    baseUrl: string,
+    symbol: string,
+    includeSynthetic: boolean
+  ): Promise<TickerOverview> {
+    return requestJson<TickerOverview>(
+      buildUrl(baseUrl, `/api/v1/tickers/${encodeURIComponent(symbol)}/overview`, {
+        include_synthetic: includeSynthetic,
+      })
+    );
+  },
+
+  getWatchlist(baseUrl: string, deviceId: string): Promise<WatchlistEntry[]> {
+    return requestJson<WatchlistEntry[]>(buildUrl(baseUrl, '/api/v1/watchlist'), {
+      headers: { 'X-Device-ID': deviceId },
+    });
+  },
+
+  addToWatchlist(baseUrl: string, deviceId: string, symbol: string): Promise<void> {
+    return requestJson(buildUrl(baseUrl, `/api/v1/watchlist/${encodeURIComponent(symbol)}`), {
+      method: 'POST',
+      headers: { 'X-Device-ID': deviceId },
+    });
+  },
+
+  removeFromWatchlist(baseUrl: string, deviceId: string, symbol: string): Promise<void> {
+    return requestJson(buildUrl(baseUrl, `/api/v1/watchlist/${encodeURIComponent(symbol)}`), {
+      method: 'DELETE',
+      headers: { 'X-Device-ID': deviceId },
+    });
+  },
+
+  registerDevice(
+    baseUrl: string,
+    body: {
+      device_id: string;
+      expo_push_token?: string | null;
+      ios_version?: string | null;
+    }
+  ): Promise<NotificationPreferences> {
+    return requestJson<NotificationPreferences>(buildUrl(baseUrl, '/api/v1/notifications/devices'), {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  },
+
+  updateNotificationPreferences(
+    baseUrl: string,
+    body: Partial<NotificationPreferences> & { device_id: string }
+  ): Promise<NotificationPreferences> {
+    return requestJson<NotificationPreferences>(
+      buildUrl(baseUrl, '/api/v1/notifications/preferences'),
+      {
+        method: 'PATCH',
+        body: JSON.stringify(body),
+      }
+    );
+  },
+
+  getNotificationHistory(baseUrl: string, deviceId: string): Promise<NotificationDelivery[]> {
+    return requestJson<NotificationDelivery[]>(buildUrl(baseUrl, '/api/v1/notifications/history'), {
+      headers: { 'X-Device-ID': deviceId },
+    });
+  },
+
+  runSyntheticReplay(baseUrl: string): Promise<{
+    status: string;
+    is_synthetic: boolean;
+    data_source_label: string;
+    fixtures_enqueued: number;
+    pipeline_summary: Record<string, number>;
+  }> {
+    return requestJson(buildUrl(baseUrl, '/api/v1/dev/replay'), {
+      method: 'POST',
+    });
+  },
+};

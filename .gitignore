@@ -1,0 +1,47 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+backend/.venv/
+.venv/
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Environment & Secrets
+.env
+.env.local
+.env.*.local
+*.pem
+*.p8
+*.p12
+*.mobileprovision
+*.keystore
+credentials.json
+
+# Node / Expo / iOS
+node_modules/
+ios-app/node_modules/
+ios-app/.expo/
+ios-app/dist/
+ios-app/web-build/
+ios-app/ios/
+ios-app/android/
+*.ipa
+*.xcarchive
+*.jsbundle
+*.jks
+npm-debug.*
+yarn-debug.*
+yarn-error.*
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.log
+/tmp/

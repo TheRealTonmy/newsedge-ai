@@ -1,0 +1,54 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: newsedge-postgres
+    environment:
+      POSTGRES_USER: newsedge
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-newsedge_local_dev}
+      POSTGRES_DB: newsedge
+    ports:
+      - "5432:5432"
+    volumes:
+      - newsedge_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U newsedge -d newsedge"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    container_name: newsedge-redis
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "6379:6379"
+    volumes:
+      - newsedge_redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  api:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: newsedge-api
+    env_file:
+      - .env.example
+    environment:
+      DATABASE_URL: postgresql+asyncpg://newsedge:${POSTGRES_PASSWORD:-newsedge_local_dev}@postgres:5432/newsedge
+      REDIS_URL: redis://redis:6379/0
+      ENABLE_BACKGROUND_WORKERS: "true"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    ports:
+      - "8000:8000"
+
+volumes:
+  newsedge_pgdata:
+  newsedge_redisdata:

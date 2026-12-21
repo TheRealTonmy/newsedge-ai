@@ -1,0 +1,170 @@
+export type SignalType = 'BUY' | 'WATCH' | 'AVOID' | 'BEARISH';
+export type ConfidenceTier = 'HIGH' | 'MEDIUM' | 'LOW';
+
+export interface GateCheckResult {
+  gate: string;
+  label: string;
+  passed: boolean;
+  score: number;
+  weight: number;
+  detail: string;
+}
+
+export interface TradingSignal {
+  id: string;
+  article_id: string;
+  catalyst_id: string;
+  market_snapshot_id: string | null;
+  symbol: string;
+  company_name: string | null;
+  headline: string;
+  source_name: string;
+  source_url: string | null;
+  signal_type: SignalType;
+  composite_score: number;
+  confidence_tier: ConfidenceTier;
+  catalyst_type: string;
+  catalyst_direction: string;
+  materiality_score: number;
+  credibility_score: number;
+  novelty_score: number;
+  reaction_score: number;
+  volume_score: number;
+  liquidity_score: number;
+  risk_safety_score: number;
+  gate_passed_all: boolean;
+  gate_audit: Record<string, GateCheckResult>;
+  primary_reason: string;
+  reasoning_summary: string;
+  key_facts: string[];
+  risk_factors: string[];
+  has_dilution_risk: boolean;
+  has_regulatory_risk: boolean;
+  has_going_concern_risk: boolean;
+  last_price: number | null;
+  day_change_pct: number | null;
+  price_move_5m_pct: number | null;
+  price_move_30m_pct: number | null;
+  rvol: number | null;
+  bid_ask_spread_pct: number | null;
+  avg_daily_dollar_volume_20d: number | null;
+  market_session: string | null;
+  advisory_only: boolean;
+  is_synthetic: boolean;
+  data_source_label: string | null;
+  created_at: string;
+}
+
+export interface TickerLink {
+  symbol: string;
+  role: 'primary' | 'mentioned';
+  confidence: number;
+  extraction_method: string;
+}
+
+export interface NewsArticle {
+  id: string;
+  provider: string;
+  external_id: string;
+  url: string | null;
+  headline: string;
+  teaser: string | null;
+  author: string | null;
+  source_name: string;
+  source_credibility_tier: number;
+  source_credibility_score: number;
+  published_at: string;
+  ingested_at: string;
+  story_cluster_id: string | null;
+  cluster_article_count: number;
+  novelty_score: number;
+  is_recap: boolean;
+  is_synthetic: boolean;
+  data_source_label: string | null;
+  tickers: TickerLink[];
+}
+
+export interface TickerItem {
+  symbol: string;
+  company_name: string;
+  exchange: string;
+  sector: string | null;
+  market_cap: number | null;
+  requires_qualifier: boolean;
+  is_active: boolean;
+  signal_count: number;
+}
+
+export interface WatchlistEntry {
+  symbol: string;
+  company_name: string;
+  exchange: string;
+  sector: string | null;
+  added_at: string;
+}
+
+export interface TickerOverview {
+  ticker: TickerItem;
+  latest_snapshot: {
+    symbol: string;
+    provider: string;
+    captured_at: string;
+    market_session: string;
+    last_price: number | null;
+    prev_close: number | null;
+    vwap: number | null;
+    atr_14: number | null;
+    bid_ask_spread_pct: number | null;
+    rvol: number | null;
+    day_change_pct: number | null;
+    avg_daily_dollar_volume_20d: number | null;
+    is_synthetic: boolean;
+    data_source_label: string | null;
+  } | null;
+  signals: TradingSignal[];
+  news: NewsArticle[];
+  include_synthetic: boolean;
+}
+
+export interface BackendHealth {
+  status: 'ok' | 'degraded';
+  service: string;
+  environment: string;
+  advisory_only: boolean;
+  ios_min_version: string;
+  postgres: string;
+  redis: string;
+  stream_depths: Record<string, number>;
+  providers: {
+    benzinga_configured: boolean;
+    finnhub_configured: boolean;
+    massive_configured: boolean;
+    openai_configured: boolean;
+  };
+  allow_synthetic_replay: boolean;
+  discord_phase2_configured: boolean;
+}
+
+export interface NotificationPreferences {
+  device_id: string;
+  expo_push_token: string | null;
+  ios_version: string | null;
+  min_signal_score: number;
+  signal_types: SignalType[];
+  watchlist_only: boolean;
+  quiet_hours_start: number | null;
+  quiet_hours_end: number | null;
+  include_synthetic: boolean;
+  is_active: boolean;
+  updated_at: string;
+}
+
+export interface NotificationDelivery {
+  id: string;
+  signal_id: string;
+  device_id: string;
+  status: string;
+  provider_ticket_id: string | null;
+  error_message: string | null;
+  sent_at: string;
+}
