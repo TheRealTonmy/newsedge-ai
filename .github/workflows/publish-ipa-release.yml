@@ -1,0 +1,62 @@
+name: Publish Verified IPA Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: 'Completed macOS build run ID containing NEWSEDGE-unsigned-IPA'
+        required: true
+        type: string
+        default: '50941568287'
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  publish-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download verified NEWSEDGE-unsigned-IPA artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p dist-ipa
+          gh run download "${{ inputs.run_id }}" -n NEWSEDGE-unsigned-IPA -D dist-ipa
+          ls -lh dist-ipa/
+
+      - name: Validate IPA and repackage as standard non-streaming ZIP 2.0
+        run: |
+          bash scripts/validate-ipa.sh dist-ipa/NEWSEDGE-unsigned.ipa ai.newsedge.ios
+          python3 - <<'PY'
+          import zipfile
+
+          src = "dist-ipa/NEWSEDGE-unsigned.ipa"
+          out = "dist-ipa/NEWSEDGE-unsigned-ipa.zip"
+          with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_STORED, allowZip64=False) as zf:
+              zf.write(src, arcname="NEWSEDGE-unsigned.ipa")
+
+          with zipfile.ZipFile(out, "r") as zf:
+              assert zf.testzip() is None, "ZIP integrity failed"
+              info = zf.getinfo("NEWSEDGE-unsigned.ipa")
+              assert info.flag_bits == 0, f"Unexpected flag_bits: 0x{info.flag_bits:x}"
+              assert info.extract_version <= 20, f"Unexpected extract_version: {info.extract_version}"
+              print(f"Verified standard ZIP 2.0: {out} ({info.file_size} bytes, flag_bits=0x0, extract_version={info.extract_version})")
+          PY
+          unzip -t dist-ipa/NEWSEDGE-unsigned-ipa.zip
+
+      - name: Publish to GitHub Release v1.0.0-unsigned
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="v1.0.0-unsigned"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist-ipa/NEWSEDGE-unsigned.ipa dist-ipa/NEWSEDGE-unsigned-ipa.zip --clobber
+          else
+            gh release create "$TAG" dist-ipa/NEWSEDGE-unsigned.ipa dist-ipa/NEWSEDGE-unsigned-ipa.zip \
+              --title "NEWSEDGE AI — Unsigned iOS Device IPA (iOS 26.0+)" \
+              --notes "Compiled physical-device ARM64 (iphoneos) Release unsigned IPA from run ${{ inputs.run_id }}, verified with 8/8 checks. Download NEWSEDGE-unsigned-ipa.zip (standard non-streaming ZIP 2.0 compatible with iPhone Files, macOS Archive Utility, Windows Explorer, and AppForShare) or NEWSEDGE-unsigned.ipa directly."
+          fi

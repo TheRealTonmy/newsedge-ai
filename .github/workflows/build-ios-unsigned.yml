@@ -18,6 +18,9 @@ on:
         type: string
         default: 'http://127.0.0.1:8000'
 
+permissions:
+  contents: write
+
 jobs:
   build-unsigned-ipa:
     name: Build Unsigned iOS Device IPA
