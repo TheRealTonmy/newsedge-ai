@@ -1,0 +1,13 @@
+# Exclude local secrets, virtualenvs, caches, and tests from Cloud Run builds
+.env
+.env.*
+!.env.example
+.venv/
+venv/
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+tests/
+.git/
+.gitignore
