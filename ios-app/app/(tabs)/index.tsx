@@ -81,11 +81,39 @@ export default function LiveSignalsScreen() {
           muted={wsStatus === 'connecting'}
         />
         <StatusPill
-          label={health?.providers.gemini_configured ? 'GEMINI FREE' : 'GEMINI PAUSED'}
+          label={
+            !health
+              ? 'NO BACKEND'
+              : health.providers.gemini_configured
+              ? 'GEMINI FREE'
+              : 'GEMINI PAUSED'
+          }
           ok={Boolean(health?.providers.gemini_configured)}
-          muted={!health?.providers.gemini_configured}
+          muted={!health || !health.providers.gemini_configured}
         />
       </View>
+
+      {!health && (
+        <Pressable
+          onPress={() => router.push('/(tabs)/settings')}
+          style={[
+            styles.offlineBanner,
+            {
+              backgroundColor: palette.surfaceElevated,
+              borderColor: palette.watch,
+            },
+          ]}
+        >
+          <Text style={[styles.offlineTitle, { color: palette.watch }]}>
+            Backend Unreachable ({apiBaseUrl})
+          </Text>
+          <Text style={[styles.offlineBody, { color: palette.textSecondary }]}>
+            {/(?:127\.0\.0\.1|localhost)/i.test(apiBaseUrl)
+              ? 'An iPhone cannot reach localhost. Tap here to open System and enter your live HTTPS backend URL.'
+              : 'Tap here to open System, verify your backend URL, and refresh.'}
+          </Text>
+        </Pressable>
+      )}
 
       <View style={styles.summaryWrap}>
         <LiquidGlassSurface style={styles.summaryCard}>
@@ -219,6 +247,23 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     paddingTop: 6,
     paddingBottom: 8,
+  },
+  offlineBanner: {
+    marginHorizontal: 16,
+    marginBottom: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 11,
+    borderRadius: 14,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  offlineTitle: {
+    fontSize: 13,
+    fontWeight: '700',
+    marginBottom: 3,
+  },
+  offlineBody: {
+    fontSize: 12,
+    lineHeight: 17,
   },
   summaryWrap: {
     paddingHorizontal: 16,

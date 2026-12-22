@@ -123,7 +123,7 @@ fi
 echo "  PASS: ARM64 device architecture verified."
 
 # Check 6: Targets physical iOS device (iphoneos), NOT simulator
-echo "[8/8] Verifying physical iOS device target (not simulator)..."
+echo "[8/9] Verifying physical iOS device target (not simulator)..."
 if [ "$PLATFORM_NAME" != "iphoneos" ]; then
   echo "ERROR: DTPlatformName is '$PLATFORM_NAME' (expected 'iphoneos', not simulator)." >&2
   exit 1
@@ -134,4 +134,36 @@ if echo "$APP_DIR" | grep -qi 'simulator'; then
 fi
 echo "  PASS: Targets physical iOS device (iphoneos)."
 
-echo "=== ALL 8 IPA VALIDATION CHECKS PASSED ==="
+# Check 9: All embedded framework binaries are complete and arm64 Mach-O
+echo "[9/9] Verifying all embedded framework binaries..."
+FW_DIR="$APP_DIR/Frameworks"
+if [ -d "$FW_DIR" ]; then
+  FW_COUNT=0
+  while IFS= read -r fw; do
+    fw_name="$(basename "$fw" .framework)"
+    fw_bin="$fw/$fw_name"
+    if [ ! -f "$fw_bin" ]; then
+      echo "ERROR: Missing framework binary: $fw_bin" >&2
+      exit 1
+    fi
+    fw_size="$(wc -c < "$fw_bin" | tr -d ' ')"
+    if [ "$fw_size" -le 0 ]; then
+      echo "ERROR: Empty framework binary: $fw_bin" >&2
+      exit 1
+    fi
+    if command -v file >/dev/null 2>&1; then
+      fw_file="$(file -b "$fw_bin")"
+      if ! echo "$fw_file" | grep -qi 'Mach-O.*arm64'; then
+        echo "ERROR: Invalid framework binary ($fw_bin): $fw_file" >&2
+        exit 1
+      fi
+    fi
+    echo "  OK: ${fw_name}.framework/${fw_name} (${fw_size} bytes)"
+    FW_COUNT=$((FW_COUNT + 1))
+  done < <(find "$FW_DIR" -maxdepth 1 -type d -name '*.framework' | sort)
+  echo "  PASS: Verified $FW_COUNT embedded framework binaries."
+else
+  echo "  PASS: No embedded Frameworks directory."
+fi
+
+echo "=== ALL 9 IPA VALIDATION CHECKS PASSED ==="
