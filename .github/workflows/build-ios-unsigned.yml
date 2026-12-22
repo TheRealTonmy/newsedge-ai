@@ -66,45 +66,7 @@ jobs:
         run: npm ci
 
       - name: Patch expo-modules-jsi for Xcode 26.3 Swift 6.2 concurrency check
-        run: |
-          python3 - <<'PY'
-          from pathlib import Path
-
-          p = Path("node_modules/expo-modules-jsi/apple/Sources/ExpoModulesJSI/Runtime/Values/JavaScriptObject.swift")
-          src = p.read_text()
-          old = """    nonisolated(unsafe) let slot = buffer.baseAddress!
-    expo.emplaceUndefined(slot)
-    defer {
-      expo.destroyValues(slot, 1)
-    }
-    // The runtime can't be deallocated during a call on its JavaScript thread, so it's borrowed without
-    // a retain.
-    try runtime._withUnsafeGuaranteedRef { runtime in
-      try JavaScriptActor.assumeIsolated {
-        try encode(JavaScriptValue.Slot(slot), runtime)
-      }
-    }"""
-          new = """    let slot = buffer.baseAddress!
-    let sendableSlot = UncheckedSendable(slot)
-    expo.emplaceUndefined(slot)
-    defer {
-      expo.destroyValues(slot, 1)
-    }
-    // The runtime can't be deallocated during a call on its JavaScript thread, so it's borrowed without
-    // a retain.
-    try runtime._withUnsafeGuaranteedRef { runtime in
-      try JavaScriptActor.assumeIsolated {
-        try encode(JavaScriptValue.Slot(sendableSlot.value), runtime)
-      }
-    }"""
-          if new in src:
-              print("Already patched.")
-          elif old in src:
-              p.write_text(src.replace(old, new, 1))
-              print("Patched JavaScriptObject.swift with UncheckedSendable(slot).")
-          else:
-              raise SystemExit("ERROR: Expected snippet not found in JavaScriptObject.swift")
-          PY
+        run: python3 ../scripts/patch-expo-modules-jsi.py
 
       - name: Run TypeScript check and unit tests
         run: |
