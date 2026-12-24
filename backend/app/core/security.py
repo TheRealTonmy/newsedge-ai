@@ -36,7 +36,7 @@ class RedisRateLimitMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next) -> Response:
         settings = get_settings()
         if (
-            request.url.path in ("/api/v1/health", "/docs", "/openapi.json", "/redoc")
+            request.url.path in ("/", "/api/v1/health", "/docs", "/openapi.json", "/redoc")
             or request.url.path.startswith("/ws/")
         ):
             return await call_next(request)
